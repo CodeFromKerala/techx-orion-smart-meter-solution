@@ -17,6 +17,58 @@ from PyQt6.QtWidgets import (
 )
 
 
+TRANSLATIONS: dict[str, dict[str, str]] = {
+    "en": {
+        "window_title": "Orion Smart Meter",
+        "prompt_placeholder": "Enter a prompt or search query... (Enter to submit, Shift+Enter for newline)",
+        "select_file_tooltip": "Select File",
+        "run_btn": "Run",
+        "scope_label": "Scope:",
+        "GLOBAL": "Global (All)",
+        "GLOBAL_FULL": "Global (All Households)",
+        "H001": "Household 1 (H001)",
+        "H002": "Household 2 (H002)",
+        "H003": "Household 3 (H003)",
+        "left_panel_title": "Left Panel",
+        "right_panel_title": "Right Panel",
+        "view_menu": "&View",
+        "ready": "Ready",
+        "active_scope": "Active scope: {scope}",
+        "left_scope_body": "Active Scope: {scope}\n\nSubmit a prompt above to analyze.",
+        "right_scope_body": "Comparison / Global Surges\n\nSelected: {scope}",
+        "file_selected_status": "Selected file: {path}",
+        "file_selected_body": "File selected ({scope}):\n\n{path}",
+        "prompt_submitted_status": "[{scope}] Submitted prompt ({n} chars)",
+        "prompt_received_body": "[{scope}] Prompt received:\n\n{prompt}",
+        "lang_btn": "മലയാളം",
+    },
+    "ml": {
+        "window_title": "ഒറിയോൺ സ്മാർട്ട് മീറ്റർ",
+        "prompt_placeholder": "ഒരു പ്രോംപ്റ്റ് അല്ലെങ്കിൽ തിരയൽ നൽകുക... (സമർപ്പിക്കാൻ Enter, പുതിയ വരിക്ക് Shift+Enter)",
+        "select_file_tooltip": "ഫയൽ തിരഞ്ഞെടുക്കുക",
+        "run_btn": "പ്രവർത്തിപ്പിക്കുക",
+        "scope_label": "പരിധി:",
+        "GLOBAL": "ആഗോളം (എല്ലാം)",
+        "GLOBAL_FULL": "ആഗോളം (എല്ലാ വീടുകളും)",
+        "H001": "വീട് 1 (H001)",
+        "H002": "വീട് 2 (H002)",
+        "H003": "വീട് 3 (H003)",
+        "left_panel_title": "ഇടത് പാനൽ",
+        "right_panel_title": "വലത് പാനൽ",
+        "view_menu": "&കാഴ്ച",
+        "ready": "തയ്യാർ",
+        "active_scope": "സജീവ പരിധി: {scope}",
+        "left_scope_body": "സജീവ പരിധി: {scope}\n\nവിശകലനം ചെയ്യാൻ മുകളിൽ ഒരു പ്രോംപ്റ്റ് നൽകുക.",
+        "right_scope_body": "താരതമ്യം / ആഗോള വർദ്ധനവ്\n\nതിരഞ്ഞെടുത്തത്: {scope}",
+        "file_selected_status": "തിരഞ്ഞെടുത്ത ഫയൽ: {path}",
+        "file_selected_body": "തിരഞ്ഞെടുത്ത ഫയൽ ({scope}):\n\n{path}",
+        "prompt_submitted_status": "[{scope}] പ്രോംപ്റ്റ് സമർപ്പിച്ചു ({n} അക്ഷരങ്ങൾ)",
+        "prompt_received_body": "[{scope}] പ്രോംപ്റ്റ് ലഭിച്ചു:\n\n{prompt}",
+        "lang_btn": "മലയാളം",
+    },
+}
+
+
 class DynamicPromptBar(QPlainTextEdit):
     """Multi-line prompt/search input that grows in height with content."""
 
@@ -132,16 +184,12 @@ class SearchBarContainer(QWidget):
 
 
 class HouseholdSwitcher(QWidget):
-    """Segmented switching bar for Global vs individual households (H001, H002, H003)."""
+    """Segmented switching bar for Global vs individual households (H001, H002, H003) and language."""
 
     household_changed = pyqtSignal(str)
+    language_changed = pyqtSignal(str)
 
-    HOUSEHOLDS = [
-        ("GLOBAL", "Global (All)"),
-        ("H001", "Household 1 (H001)"),
-        ("H002", "Household 2 (H002)"),
-        ("H003", "Household 3 (H003)"),
-    ]
+    HOUSEHOLD_IDS = ("GLOBAL", "H001", "H002", "H003")
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -151,16 +199,16 @@ class HouseholdSwitcher(QWidget):
         layout.setContentsMargins(10, 6, 10, 6)
         layout.setSpacing(6)
 
-        scope_label = QLabel("Scope:", self)
-        scope_label.setObjectName("ScopeLabel")
-        layout.addWidget(scope_label)
+        self.scope_label = QLabel(TRANSLATIONS["en"]["scope_label"], self)
+        self.scope_label.setObjectName("ScopeLabel")
+        layout.addWidget(self.scope_label)
 
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._buttons: dict[str, QPushButton] = {}
 
-        for idx, (household_id, label) in enumerate(self.HOUSEHOLDS):
-            btn = QPushButton(label, self)
+        for idx, household_id in enumerate(self.HOUSEHOLD_IDS):
+            btn = QPushButton(TRANSLATIONS["en"][household_id], self)
             btn.setObjectName("SwitchButton")
             btn.setCheckable(True)
             btn.setChecked(idx == 0)
@@ -172,6 +220,23 @@ class HouseholdSwitcher(QWidget):
             layout.addWidget(btn)
 
         layout.addStretch(1)
+
+        self.lang_button = QPushButton(TRANSLATIONS["en"]["lang_btn"], self)
+        self.lang_button.setObjectName("SwitchButton")
+        self.lang_button.setCheckable(True)
+        self.lang_button.setChecked(False)
+        self.lang_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lang_button.setFixedHeight(30)
+        self.lang_button.toggled.connect(
+            lambda checked: self.language_changed.emit("ml" if checked else "en")
+        )
+        layout.addWidget(self.lang_button)
+
+    def apply_language(self, lang: str) -> None:
+        strings = TRANSLATIONS[lang]
+        self.scope_label.setText(strings["scope_label"])
+        for hid, btn in self._buttons.items():
+            btn.setText(strings[hid])
 
     def current_household(self) -> str:
         for hid, btn in self._buttons.items():
@@ -205,10 +270,12 @@ class MainWindow(QMainWindow):
         self.resize(1200, 760)
 
         self.active_household = "GLOBAL"
+        self.active_language = "en"
 
         self._setup_ui()
         self._setup_menu()
         self._apply_styles()
+        self.set_language(self.active_language)
 
     def _setup_ui(self) -> None:
         central = QWidget(self)
@@ -227,6 +294,7 @@ class MainWindow(QMainWindow):
         # Household switching bar (Global vs H001, H002, H003)
         self.household_switcher = HouseholdSwitcher(self)
         self.household_switcher.household_changed.connect(self.on_household_changed)
+        self.household_switcher.language_changed.connect(self.set_language)
         root_layout.addWidget(self.household_switcher)
 
         # Bottom: Dock host with two side-by-side QDockWidgets
@@ -258,12 +326,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
 
     def _setup_menu(self) -> None:
-        view_menu = self.menuBar().addMenu("&View")
+        self.view_menu = self.menuBar().addMenu("&View")
 
         left_toggle: QAction = self.left_dock.toggleViewAction()
         right_toggle: QAction = self.right_dock.toggleViewAction()
-        view_menu.addAction(left_toggle)
-        view_menu.addAction(right_toggle)
+        self.view_menu.addAction(left_toggle)
+        self.view_menu.addAction(right_toggle)
 
     def _apply_styles(self) -> None:
         self.setStyleSheet(
@@ -366,17 +434,47 @@ class MainWindow(QMainWindow):
             """
         )
 
+    def _scope_display(self, household_id: str) -> str:
+        strings = TRANSLATIONS[self.active_language]
+        return strings["GLOBAL_FULL"] if household_id == "GLOBAL" else strings[household_id]
+
+    def set_language(self, lang: str) -> None:
+        if lang not in TRANSLATIONS:
+            return
+        self.active_language = lang
+        strings = TRANSLATIONS[lang]
+
+        self.setWindowTitle(strings["window_title"])
+        self.search_bar.prompt_input.setPlaceholderText(strings["prompt_placeholder"])
+        self.search_bar.file_sel_button.setToolTip(strings["select_file_tooltip"])
+        self.search_bar.submit_btn.setText(strings["run_btn"])
+        self.household_switcher.apply_language(lang)
+        self.left_dock.setWindowTitle(strings["left_panel_title"])
+        self.right_dock.setWindowTitle(strings["right_panel_title"])
+        self.view_menu.setTitle(strings["view_menu"])
+        self.on_household_changed(self.active_household)
+
     def on_household_changed(self, household_id: str) -> None:
         self.active_household = household_id
-        scope_text = "Global (All Households)" if household_id == "GLOBAL" else household_id
-        self.statusBar().showMessage(f"Active scope: {scope_text}", 4000)
-        self.left_label.setText(f"Active Scope: {scope_text}\n\nSubmit a prompt above to analyze.")
-        self.right_label.setText(f"Comparison / Global Surges\n\nSelected: {scope_text}")
+        strings = TRANSLATIONS[self.active_language]
+        scope_text = self._scope_display(household_id)
+        self.statusBar().showMessage(strings["active_scope"].format(scope=scope_text), 4000)
+        self.left_label.setText(strings["left_scope_body"].format(scope=scope_text))
+        self.right_label.setText(strings["right_scope_body"].format(scope=scope_text))
 
     def on_file_selected(self, file_path: str) -> None:
-        self.statusBar().showMessage(f"Selected file: {file_path}", 4000)
-        self.left_label.setText(f"File selected ({self.active_household}):\n\n{file_path}")
+        strings = TRANSLATIONS[self.active_language]
+        self.statusBar().showMessage(strings["file_selected_status"].format(path=file_path), 4000)
+        self.left_label.setText(
+            strings["file_selected_body"].format(scope=self.active_household, path=file_path)
+        )
 
     def on_prompt_submitted(self, prompt: str) -> None:
-        self.statusBar().showMessage(f"[{self.active_household}] Submitted prompt ({len(prompt)} chars)", 4000)
-        self.left_label.setText(f"[{self.active_household}] Prompt received:\n\n{prompt}")
+        strings = TRANSLATIONS[self.active_language]
+        self.statusBar().showMessage(
+            strings["prompt_submitted_status"].format(scope=self.active_household, n=len(prompt)),
+            4000,
+        )
+        self.left_label.setText(
+            strings["prompt_received_body"].format(scope=self.active_household, prompt=prompt)
+        )
