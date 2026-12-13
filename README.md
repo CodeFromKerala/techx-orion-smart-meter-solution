@@ -60,18 +60,14 @@ Gemini is the primary provider, with Groq as the fallback. API keys can be suppl
 
 ### 5. PyQt6 desktop interface
 
-`src/main.py` and `src/window.py` implement a bilingual desktop prototype with:
+`src/main.py` and `src/window.py` implement a bilingual desktop application connected to `find_outliers.py` and `analyze_outliers.py`, featuring:
 
-- English and Malayalam interface labels
+- English and Malayalam interface labels and report translation (via `googletrans`)
 - A dynamic multi-line prompt/search bar
-- CSV file selection
-- Global, `H001`, `H002`, and `H003` household scopes
-- A household switching control
-- Two resizable/dockable result panels
-- Dark desktop styling
-- Status feedback for prompts, file selection, and active scope
-
-The UI currently demonstrates input, scope selection, file selection, and result-panel interactions. It is not yet connected directly to the pandas or LLM analysis pipeline.
+- CSV file selection and in-app pipeline execution
+- Global, `H001`, `H002`, and `H003` household scope filtering
+- Two resizable/dockable panels: **Actionable Insights** (Top 3 Actionable Points card + expandable full report) and **Rule-Based Summary & Logs**
+- Dark desktop styling and status feedback for prompts, file selection, and active scope
 
 ## Main Findings
 
@@ -109,6 +105,7 @@ The architecture should keep causal claims cautious because the dataset does not
 ```text
 .
 ├── README.md
+├── requirements.txt
 ├── synthetic_smart_energy_dataset.csv
 ├── find_outliers.py
 ├── analyze_outliers.py
@@ -116,25 +113,20 @@ The architecture should keep causal claims cautious because the dataset does not
 ├── src/
 │   ├── main.py
 │   └── window.py
-└── env/
+└── .venv/
 ```
 
 ## Setup
 
-A virtual environment is already present in `env/`. Activate it or invoke its Python executable directly:
+Create and activate a virtual environment in `.venv/`, then install dependencies from `requirements.txt`:
 
 ```bash
-source env/bin/activate
-# or
-env/bin/python
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-Install the required packages if they are not already available:
-
-```bash
-pip install pandas
-pip install PyQt6
-```
+Or invoke `.venv/bin/python` directly without activating.
 
 For LLM report generation, create a `.env` file in the project directory:
 
@@ -150,31 +142,31 @@ GROQ_API_KEY=your_groq_key
 ### Detect and summarize outliers
 
 ```bash
-env/bin/python find_outliers.py
+.venv/bin/python find_outliers.py
 ```
 
 Export the union of flagged rows:
 
 ```bash
-env/bin/python find_outliers.py --output flagged_outliers.csv
+.venv/bin/python find_outliers.py --output flagged_outliers.csv
 ```
 
 Analyze a custom CSV:
 
 ```bash
-env/bin/python find_outliers.py --input path/to/data.csv
+.venv/bin/python find_outliers.py --input path/to/data.csv
 ```
 
 ### Preview the LLM pipeline without API calls
 
 ```bash
-env/bin/python analyze_outliers.py --dry-run
+.venv/bin/python analyze_outliers.py --dry-run
 ```
 
 ### Generate the insights report
 
 ```bash
-env/bin/python analyze_outliers.py --provider auto
+.venv/bin/python analyze_outliers.py --provider auto
 ```
 
 Optional parameters include `--provider gemini`, `--provider groq`, `--chunk-size`, `--pause-seconds`, and `--output`.
@@ -182,13 +174,13 @@ Optional parameters include `--provider gemini`, `--provider groq`, `--chunk-siz
 To list available Gemini and Groq models:
 
 ```bash
-env/bin/python analyze_outliers.py --list-models
+.venv/bin/python analyze_outliers.py --list-models
 ```
 
 ### Launch the desktop interface
 
 ```bash
-env/bin/python src/main.py
+.venv/bin/python src/main.py
 ```
 
 ## Grounding and Data Limitations

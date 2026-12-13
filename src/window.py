@@ -535,7 +535,7 @@ class MainWindow(QMainWindow):
 
         self.top_points_card = QFrame(self.left_container)
         self.top_points_card.setObjectName("ActionSquircle")
-        self.top_points_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.top_points_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         card_layout = QVBoxLayout(self.top_points_card)
         card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(6)
@@ -544,7 +544,11 @@ class MainWindow(QMainWindow):
         self.top_points_browser.setObjectName("SquircleBrowser")
         self.top_points_browser.setOpenExternalLinks(True)
         self.top_points_browser.document().setDocumentMargin(4)
-        self.top_points_browser.setFixedHeight(220)
+        self.top_points_browser.setMinimumHeight(140)
+        self.top_points_browser.setMaximumHeight(420)
+        self.top_points_browser.document().documentLayout().documentSizeChanged.connect(
+            self._adjust_top_points_height
+        )
         card_layout.addWidget(self.top_points_browser)
 
         self.expand_btn = QPushButton(TRANSLATIONS["en"]["show_full_report"], self.left_container)
@@ -765,6 +769,10 @@ class MainWindow(QMainWindow):
         )
         styled_html = html.replace("</head>", f"{style}</head>", 1) if "</head>" in html else f"{style}{html}"
         browser.setHtml(styled_html)
+
+    def _adjust_top_points_height(self, size) -> None:
+        target_height = max(140, min(int(size.height()) + 12, 420))
+        self.top_points_browser.setFixedHeight(target_height)
 
     def _on_expand_toggled(self, checked: bool) -> None:
         strings = TRANSLATIONS[self.active_language]
