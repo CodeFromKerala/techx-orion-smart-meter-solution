@@ -1,4 +1,4 @@
-"""Chunk smart-meter outliers from find_outliers.py and analyze them via Groq."""
+"""Chunk smart-meter outliers from find_outliers.py and analyze them via Gemini (with Groq fallback)."""
 
 from __future__ import annotations
 
@@ -17,10 +17,13 @@ import pandas as pd
 
 from find_outliers import DEFAULT_INPUT, flag_outliers, iqr_bounds
 
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
-DEFAULT_MODEL = "openai/gpt-oss-120b"
-DEFAULT_REPORT = Path(__file__).with_name("groq_insights_report.md")
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_REPORT = Path(__file__).with_name("energy_insights_report.md")
 
 ANTI_HALLUCINATION_SYSTEM_PROMPT = """You are EnergyNarrator, a precision smart-meter data analyst.
 Your sole job is to analyze the provided smart-meter outlier data and pre-computed pandas statistics, and deliver grounded, practical energy-saving insights.
@@ -66,12 +69,12 @@ CHUNK_ANALYSES ({total_chunks} chunks):
 {chunk_analyses}
 
 TASK — PRODUCE THE FINAL ENERGYNARRATOR REPORT:
-Write a clear, well-structured Markdown report with these exact sections:
+Write a clear, complete, well-structured Markdown report with these exact 5 sections (be concise in Sections 1-3 so Sections 4-5 are thorough):
 1. **Executive Summary**: Scope of the dataset, total outliers vs total readings, global IQR & Z-score thresholds, and the biggest headline findings with exact numbers.
-2. **Peak Usage Patterns**: Analyze when, where, and under what weather/tariff/weekend conditions peak spikes occur (households, hours 18-21, Peak vs Off-Peak, weekend concentration, temperature relationship), citing exact counts, percentages, means/medians/maxes, and specific event timestamps.
-3. **Unusual & Contextual Patterns**: Analyze non-obvious anomalies—especially contextual-only Off-Peak spikes (C+ outside Peak hours) and contextual low-consumption dips (C- below Household+Hour median)—citing exact counts, hours, Ctx_Median_kWh comparisons, and specific timestamps.
-4. **Practical Insights & Energy-Saving Recommendations**: Provide 5 to 7 concrete, practical, prioritized tips for households based directly on the peak usage and unusual patterns. For EVERY tip:
-   - State the **Action** clearly.
+2. **Peak Usage Patterns**: Analyze when, where, and under what conditions peak spikes occur—covering household disparities (H001 vs H002 vs H003), evening hours 18-21, Peak vs Off-Peak tariffs, weekend concentration, seasonal/monthly surge (Aug-Nov), and cold-temperature relationship—citing exact counts, percentages, means/medians/maxes, and representative event timestamps.
+3. **Unusual & Contextual Patterns**: Analyze non-obvious anomalies—especially contextual-only Off-Peak spikes (C+ outside Peak hours, e.g., late-night hour 23 and early-morning hours 0-9) and contextual low-consumption dips (C- below Household+Hour median)—citing exact counts, hours, Ctx_Median_kWh comparisons, and representative timestamps.
+4. **Practical Insights & Energy-Saving Recommendations**: Provide 6 concrete, practical, prioritized tips for households based directly on the peak usage and unusual patterns. For EVERY tip:
+   - State the **Action** clearly (targeting specific households, hours, tariffs, or weather thresholds).
    - Include **Supporting Numbers** citing exact figures from DATASET_SUMMARY / verified chunk events.
    - Include **Hypothesis / Rationale** (explicitly labeling any suggested end-use like heating or evening appliances as an unmeasured hypothesis tied to observed hour/temperature patterns).
 5. **Data Limitations & Measurement Notes**: Explicitly note what is not in the dataset (e.g., no $/kWh tariff prices, no appliance sub-metering) so users know what cannot be calculated directly.
@@ -79,7 +82,7 @@ Write a clear, well-structured Markdown report with these exact sections:
 
 
 def load_env_file(env_path: Path) -> dict[str, str]:
-    """Parse key=value pairs from a .env file without modifying os.environ."""
+    """Parse key=value pairs from a .env file without mutating os.environ."""
     parsed: dict[str, str] = {}
     if not env_path.exists():
         return parsed
@@ -99,22 +102,24 @@ def load_env_file(env_path: Path) -> dict[str, str]:
     return parsed
 
 
-def resolve_groq_api_key(env_path: Path) -> str:
-    """Resolve Groq API key from environment or .env (supports GROQ_API_KEY and GROK_API_KEY fallback)."""
+def resolve_api_keys(env_path: Path) -> tuple[str | None, str | None]:
+    """Resolve (gemini_key, groq_key) from os.environ or .env (supports GROK_API_KEY fallback)."""
     env_vars = load_env_file(env_path)
+    gemini_key = os.environ.get("GEMINI_API_KEY") or env_vars.get("GEMINI_API_KEY")
+
+    groq_key: str | None = None
     for key_name in ("GROQ_API_KEY", "GROK_API_KEY"):
         val = os.environ.get(key_name) or env_vars.get(key_name)
         if val:
             if key_name == "GROK_API_KEY":
                 print(
-                    "Note: Using GROK_API_KEY from environment/.env as fallback for GROQ_API_KEY.",
+                    "Note: Using GROK_API_KEY from environment/.env as Groq fallback key.",
                     file=sys.stderr,
                 )
-            return val
-    raise RuntimeError(
-        f"GROQ_API_KEY not found in environment or {env_path}. "
-        "Add GROQ_API_KEY=your_key to .env."
-    )
+            groq_key = val
+            break
+
+    return gemini_key, groq_key
 
 
 def prepare_outliers(input_csv: Path) -> tuple[pd.DataFrame, pd.DataFrame, tuple[float, float]]:
@@ -313,7 +318,7 @@ def format_chunk_csv(chunk: pd.DataFrame) -> str:
 
 
 def parse_duration_seconds(value: str | None) -> float:
-    """Parse Groq duration strings like '1m12.5s', '34.2s', or '922ms' into seconds."""
+    """Parse duration strings like '1m12.5s', '34.2s', or '922ms' into seconds."""
     if not value:
         return 0.0
     text = value.strip().lower()
@@ -329,15 +334,86 @@ def parse_duration_seconds(value: str | None) -> float:
     return total
 
 
-def list_groq_models(api_key: str) -> list[dict[str, Any]]:
-    """Fetch active models available for the configured Groq API key."""
-    req = urllib.request.Request(
-        GROQ_MODELS_URL,
-        headers={"Authorization": f"Bearer {api_key}", "User-Agent": "EnergyNarrator/1.0"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return sorted(data.get("data", []), key=lambda item: item.get("id", ""))
+def call_gemini_generate(
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.0,
+    max_tokens: int = 1400,
+    max_retries: int = 3,
+) -> tuple[str, int, int, dict[str, str]]:
+    """Call Gemini generateContent REST API and return (text, prompt_tokens, output_tokens, headers)."""
+    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    payload = json.dumps(
+        {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+            },
+        }
+    ).encode("utf-8")
+
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+        "User-Agent": "EnergyNarrator/1.0",
+    }
+
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                data = json.loads(resp.read().decode("utf-8"))
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    raise RuntimeError(f"Gemini returned no candidates: {data}")
+                candidate = candidates[0]
+                parts = candidate.get("content", {}).get("parts", [])
+                text = "".join(
+                    p.get("text", "") for p in parts if "text" in p and not p.get("thought")
+                ).strip()
+                if not text:
+                    raise RuntimeError(f"Gemini returned empty text: {data}")
+                if candidate.get("finishReason") == "MAX_TOKENS":
+                    print("Warning: Gemini hit maxOutputTokens limit.", file=sys.stderr)
+                usage = data.get("usageMetadata", {})
+                prompt_tok = int(usage.get("promptTokenCount", 0))
+                out_tok = int(usage.get("candidatesTokenCount", 0)) + int(
+                    usage.get("thoughtsTokenCount", 0)
+                )
+                return text, prompt_tok, out_tok, resp_headers
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                retry_after = exc.headers.get("Retry-After")
+                wait_s = (
+                    float(retry_after) + 1.0
+                    if retry_after and retry_after.replace(".", "", 1).isdigit()
+                    else (2**attempt) * 2.0
+                )
+                print(
+                    f"Gemini HTTP {exc.code} on attempt {attempt + 1}/{max_retries}; waiting {wait_s:.1f}s...",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(f"Gemini API error HTTP {exc.code}: {body}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt < max_retries:
+                wait_s = (2**attempt) * 2.0
+                print(
+                    f"Gemini transport error ({exc}) on attempt {attempt + 1}/{max_retries}; waiting {wait_s:.1f}s...",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(f"Gemini transport error: {exc}") from exc
+
+    raise RuntimeError("Exhausted Gemini API retries.")
 
 
 def call_groq_chat(
@@ -348,8 +424,8 @@ def call_groq_chat(
     temperature: float = 0.0,
     max_tokens: int = 1400,
     max_retries: int = 6,
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Call Groq OpenAI-compatible chat completions endpoint with 429 retry/backoff."""
+) -> tuple[str, int, int, dict[str, str]]:
+    """Call Groq chat completions endpoint and return (text, prompt_tokens, output_tokens, headers)."""
     body_obj: dict[str, Any] = {
         "model": model,
         "temperature": temperature,
@@ -374,13 +450,26 @@ def call_groq_chat(
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                return json.loads(resp.read().decode("utf-8")), resp_headers
+                data = json.loads(resp.read().decode("utf-8"))
+                choice = data["choices"][0]
+                text = (choice["message"].get("content") or "").strip()
+                if choice.get("finish_reason") == "length":
+                    print("Warning: Groq hit max_tokens limit.", file=sys.stderr)
+                usage = data.get("usage", {})
+                return (
+                    text,
+                    int(usage.get("prompt_tokens", 0)),
+                    int(usage.get("completion_tokens", 0)),
+                    resp_headers,
+                )
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
             if exc.code in (429, 500, 502, 503) and attempt < max_retries:
                 retry_after = exc.headers.get("Retry-After")
                 reset_tokens = exc.headers.get("x-ratelimit-reset-tokens")
-                msg_match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|m)", body, re.IGNORECASE)
+                msg_match = re.search(
+                    r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|m)", body, re.IGNORECASE
+                )
                 if retry_after and retry_after.replace(".", "", 1).isdigit():
                     wait_s = float(retry_after) + 1.0
                 elif msg_match:
@@ -396,50 +485,161 @@ def call_groq_chat(
                 time.sleep(wait_s)
                 continue
             raise RuntimeError(f"Groq API error HTTP {exc.code}: {body}") from exc
-        except urllib.error.URLError as exc:
+        except (urllib.error.URLError, TimeoutError) as exc:
             if attempt < max_retries:
                 wait_s = (2**attempt) * 3.0
                 print(
-                    f"Network error ({exc.reason}) on attempt {attempt + 1}/{max_retries}; waiting {wait_s:.1f}s...",
+                    f"Groq transport error ({exc}) on attempt {attempt + 1}/{max_retries}; waiting {wait_s:.1f}s...",
                     file=sys.stderr,
                 )
                 time.sleep(wait_s)
                 continue
-            raise RuntimeError(f"Network error calling Groq API: {exc.reason}") from exc
+            raise RuntimeError(f"Groq transport error: {exc}") from exc
 
     raise RuntimeError("Exhausted Groq API retries.")
 
 
-def verify_citations(report_text: str, outliers: pd.DataFrame) -> list[str]:
-    """Verify cited timestamps and Energy_kWh values in the final report against outlier rows."""
+def call_llm_with_fallback(
+    provider: str,
+    gemini_key: str | None,
+    groq_key: str | None,
+    gemini_model: str,
+    groq_model: str,
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int,
+    pause_seconds: float,
+    groq_max_tokens: int | None = None,
+) -> tuple[str, int, int, str]:
+    """Call Gemini as primary (when enabled) and automatically fall back to Groq on failure."""
+    if provider in ("auto", "gemini"):
+        if gemini_key:
+            try:
+                text, p_tok, o_tok, _ = call_gemini_generate(
+                    api_key=gemini_key,
+                    model=gemini_model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=0.0,
+                    max_tokens=max_tokens,
+                )
+                if pause_seconds > 0:
+                    time.sleep(pause_seconds)
+                return text, p_tok, o_tok, f"gemini:{gemini_model}"
+            except Exception as exc:
+                if provider == "gemini" or not groq_key:
+                    raise
+                print(
+                    f"Gemini call failed ({exc}); falling back to Groq ({groq_model})...",
+                    file=sys.stderr,
+                )
+        elif provider == "gemini":
+            raise RuntimeError("GEMINI_API_KEY not found in environment or .env.")
+        else:
+            print(
+                f"GEMINI_API_KEY not found; falling back to Groq ({groq_model})...",
+                file=sys.stderr,
+            )
+
+    if not groq_key:
+        raise RuntimeError(
+            "Neither GEMINI_API_KEY nor GROQ_API_KEY/GROK_API_KEY is available in environment or .env."
+        )
+
+    text, p_tok, o_tok, resp_headers = call_groq_chat(
+        api_key=groq_key,
+        model=groq_model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=0.0,
+        max_tokens=groq_max_tokens if groq_max_tokens is not None else max_tokens,
+    )
+    remaining = resp_headers.get("x-ratelimit-remaining-tokens")
+    reset_tok = resp_headers.get("x-ratelimit-reset-tokens")
+    used_tokens = p_tok + o_tok
+    if remaining is not None and reset_tok is not None and int(remaining) < max(used_tokens, 6000):
+        pace_s = parse_duration_seconds(reset_tok) + 1.5
+        print(f"Pacing {pace_s:.1f}s for Groq TPM bucket refill (remaining={remaining})...", file=sys.stderr)
+        time.sleep(pace_s)
+    elif pause_seconds > 0:
+        time.sleep(pause_seconds)
+    return text, p_tok, o_tok, f"groq:{groq_model}"
+
+
+def verify_citations(report_text: str, flagged: pd.DataFrame, outliers: pd.DataFrame) -> list[str]:
+    """Verify cited timestamps, Household_IDs, and Energy_kWh values against the dataset."""
     notes: list[str] = []
-    valid_ts_min = set(outliers["Timestamp"].dt.strftime("%Y-%m-%d %H:%M"))
-    valid_ts_sec = set(outliers["Timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S"))
+    out_ts_min = set(outliers["Timestamp"].dt.strftime("%Y-%m-%d %H:%M"))
+    out_ts_sec = set(outliers["Timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S"))
+    all_ts_min = set(flagged["Timestamp"].dt.strftime("%Y-%m-%d %H:%M"))
+    all_ts_sec = set(flagged["Timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S"))
 
     cited_ts = sorted(set(re.findall(r"\b2024-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?\b", report_text)))
-    matched_ts = [ts for ts in cited_ts if ts in valid_ts_min or ts in valid_ts_sec]
-    unmatched_ts = [ts for ts in cited_ts if ts not in valid_ts_min and ts not in valid_ts_sec]
+    in_outliers = [ts for ts in cited_ts if ts in out_ts_min or ts in out_ts_sec]
+    in_dataset_only = [
+        ts for ts in cited_ts if ts not in in_outliers and (ts in all_ts_min or ts in all_ts_sec)
+    ]
+    unmatched_ts = [ts for ts in cited_ts if ts not in in_outliers and ts not in in_dataset_only]
 
-    notes.append(f"Timestamps cited in report: {len(cited_ts)} total, {len(matched_ts)} verified in outlier rows, {len(unmatched_ts)} unmatched.")
+    notes.append(
+        f"Timestamps cited in report: {len(cited_ts)} total -> {len(in_outliers)} verified in outlier rows, "
+        f"{len(in_dataset_only)} verified in full dataset bounds, {len(unmatched_ts)} unmatched."
+    )
     if unmatched_ts:
         notes.append(f"Unmatched timestamps: {unmatched_ts}")
 
-    valid_kwh = {f"{val:.3f}" for val in outliers["Energy_kWh"]}
+    valid_households = set(flagged["Household_ID"].unique())
+    cited_households = set(re.findall(r"\bH\d{3}\b", report_text))
+    invalid_households = sorted(cited_households - valid_households)
+    notes.append(
+        f"Household IDs cited: {sorted(cited_households)} (unexpected: {invalid_households or 'none'})."
+    )
+
+    valid_kwh = {f"{val:.3f}" for val in flagged["Energy_kWh"]}
     cited_kwh = sorted(set(re.findall(r"\b(\d+\.\d{3})\s*kWh\b", report_text)))
     matched_kwh = [v for v in cited_kwh if v in valid_kwh]
     notes.append(
-        f"3-decimal kWh values cited: {len(cited_kwh)} total, {len(matched_kwh)} match exact outlier Energy_kWh values "
-        f"(others may reflect baselines/averages from DATASET_SUMMARY)."
+        f"3-decimal kWh values cited: {len(cited_kwh)} total, {len(matched_kwh)} match exact dataset Energy_kWh readings "
+        f"(others reflect computed means/medians/bounds from DATASET_SUMMARY)."
     )
     return notes
 
 
+def list_models_cmd(gemini_key: str | None, groq_key: str | None) -> None:
+    """Print available Gemini and Groq models for configured keys."""
+    if gemini_key:
+        print("=== Gemini Models ===")
+        req = urllib.request.Request(
+            f"{GEMINI_API_BASE}",
+            headers={"x-goog-api-key": gemini_key, "User-Agent": "EnergyNarrator/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            models = json.loads(resp.read().decode("utf-8")).get("models", [])
+        for m in models:
+            if "generateContent" in m.get("supportedGenerationMethods", []):
+                print(
+                    f"  {m['name'].removeprefix('models/')} | in={m.get('inputTokenLimit')} | out={m.get('outputTokenLimit')}"
+                )
+    if groq_key:
+        print("\n=== Groq Fallback Models ===")
+        req = urllib.request.Request(
+            GROQ_MODELS_URL,
+            headers={"Authorization": f"Bearer {groq_key}", "User-Agent": "EnergyNarrator/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            models = sorted(
+                json.loads(resp.read().decode("utf-8")).get("data", []),
+                key=lambda item: item.get("id", ""),
+            )
+        for m in models:
+            print(f"  {m.get('id')} | context_window={m.get('context_window')} | active={m.get('active')}")
+
+
 def run_pipeline(args: argparse.Namespace) -> None:
-    """Chunk outliers, analyze chunks via Groq, synthesize report, and verify citations."""
+    """Chunk outliers, analyze chunks via Gemini (fallback Groq), synthesize report, and verify citations."""
+    gemini_key, groq_key = resolve_api_keys(args.env_file)
     if args.list_models:
-        api_key = resolve_groq_api_key(args.env_file)
-        for m in list_groq_models(api_key):
-            print(f"{m.get('id')} | context_window={m.get('context_window')} | active={m.get('active')}")
+        list_models_cmd(gemini_key, groq_key)
         return
 
     flagged, outliers, global_bounds = prepare_outliers(args.input)
@@ -475,10 +675,10 @@ def run_pipeline(args: argparse.Namespace) -> None:
         print(sample_prompt[:2000])
         return
 
-    api_key = resolve_groq_api_key(args.env_file)
     chunk_analyses: list[str] = []
+    providers_used: list[str] = []
     total_prompt_tokens = 0
-    total_completion_tokens = 0
+    total_output_tokens = 0
 
     for idx, chunk in enumerate(chunks, start=1):
         chunk_prompt = CHUNK_USER_TEMPLATE.format(
@@ -490,92 +690,114 @@ def run_pipeline(args: argparse.Namespace) -> None:
             row_count=len(chunk),
             csv_rows=format_chunk_csv(chunk),
         )
-        print(f"Sending chunk {idx}/{total_chunks} ({len(chunk)} rows) to Groq ({args.model})...")
-        resp, resp_headers = call_groq_chat(
-            api_key=api_key,
-            model=args.model,
+        print(f"Sending chunk {idx}/{total_chunks} ({len(chunk)} rows)...")
+        content, p_tok, o_tok, used = call_llm_with_fallback(
+            provider=args.provider,
+            gemini_key=gemini_key,
+            groq_key=groq_key,
+            gemini_model=args.gemini_model,
+            groq_model=args.groq_model,
             system_prompt=ANTI_HALLUCINATION_SYSTEM_PROMPT,
             user_prompt=chunk_prompt,
-            temperature=0.0,
-            max_tokens=850,
+            max_tokens=2400,
+            groq_max_tokens=900,
+            pause_seconds=args.pause_seconds,
         )
-        choice = resp["choices"][0]
-        content = (choice["message"].get("content") or "").strip()
-        if choice.get("finish_reason") == "length":
-            print(f"Warning: chunk {idx} hit max_tokens limit.", file=sys.stderr)
-        usage = resp.get("usage", {})
-        used_tokens = int(usage.get("total_tokens", 0))
-        total_prompt_tokens += int(usage.get("prompt_tokens", 0))
-        total_completion_tokens += int(usage.get("completion_tokens", 0))
-        chunk_analyses.append(f"### Chunk {idx}/{total_chunks} ({chunk['Timestamp'].min()} to {chunk['Timestamp'].max()}, {len(chunk)} rows)\n{content}")
-
-        remaining = resp_headers.get("x-ratelimit-remaining-tokens")
-        reset_tok = resp_headers.get("x-ratelimit-reset-tokens")
-        if remaining is not None and reset_tok is not None and int(remaining) < max(used_tokens, 6000):
-            pace_s = parse_duration_seconds(reset_tok) + 1.5
-            print(f"Pacing {pace_s:.1f}s for Groq TPM bucket refill (remaining={remaining})...", file=sys.stderr)
-            time.sleep(pace_s)
-        elif args.pause_seconds > 0:
-            time.sleep(args.pause_seconds)
+        providers_used.append(used)
+        total_prompt_tokens += p_tok
+        total_output_tokens += o_tok
+        chunk_analyses.append(
+            f"### Chunk {idx}/{total_chunks} ({chunk['Timestamp'].min()} to {chunk['Timestamp'].max()}, {len(chunk)} rows, via {used})\n{content}"
+        )
 
     combined_analyses = "\n\n".join(chunk_analyses)
-    if len(combined_analyses) > 12000:
-        print("Condensing chunk analyses in two halves to stay within single-request TPM limits...")
-        mid = len(chunk_analyses) // 2
+
+    def maybe_condense_for_groq(analyses: list[str]) -> str:
+        text = "\n\n".join(analyses)
+        if len(text) <= 12000:
+            return text
+        print("Condensing chunk analyses in two halves to stay within Groq 8,000 TPM limit...")
+        mid = len(analyses) // 2
         condensed_parts: list[str] = []
-        for part_idx, part_list in enumerate((chunk_analyses[:mid], chunk_analyses[mid:]), start=1):
+        for part_idx, part_list in enumerate((analyses[:mid], analyses[mid:]), start=1):
             cond_prompt = (
                 f"Merge these chunk analyses (Group {part_idx}/2) into one concise, strictly grounded summary "
                 "(under 450 words) preserving all key exact timestamps, kWh values, temperatures, counts, and contextual anomalies:\n\n"
                 + "\n\n".join(part_list)
             )
-            c_resp, c_headers = call_groq_chat(
-                api_key=api_key,
-                model=args.model,
+            c_text, p_tok, o_tok, used = call_llm_with_fallback(
+                provider="groq",
+                gemini_key=None,
+                groq_key=groq_key,
+                gemini_model=args.gemini_model,
+                groq_model=args.groq_model,
                 system_prompt=ANTI_HALLUCINATION_SYSTEM_PROMPT,
                 user_prompt=cond_prompt,
-                temperature=0.0,
-                max_tokens=900,
+                max_tokens=950,
+                pause_seconds=args.pause_seconds,
             )
-            c_usage = c_resp.get("usage", {})
-            total_prompt_tokens += int(c_usage.get("prompt_tokens", 0))
-            total_completion_tokens += int(c_usage.get("completion_tokens", 0))
-            condensed_parts.append(f"### Chunk Group {part_idx}/2\n{(c_resp['choices'][0]['message'].get('content') or '').strip()}")
-            rem = c_headers.get("x-ratelimit-remaining-tokens")
-            rst = c_headers.get("x-ratelimit-reset-tokens")
-            if rem is not None and rst is not None and int(rem) < 6200:
-                pace_s = parse_duration_seconds(rst) + 1.5
-                print(f"Pacing {pace_s:.1f}s for Groq TPM bucket refill (remaining={rem})...", file=sys.stderr)
-                time.sleep(pace_s)
-        combined_analyses = "\n\n".join(condensed_parts)
+            providers_used.append(used)
+            nonlocal total_prompt_tokens, total_output_tokens
+            total_prompt_tokens += p_tok
+            total_output_tokens += o_tok
+            condensed_parts.append(f"### Chunk Group {part_idx}/2\n{c_text}")
+        return "\n\n".join(condensed_parts)
+
+    if args.provider == "groq":
+        combined_analyses = maybe_condense_for_groq(chunk_analyses)
 
     synthesis_prompt = SYNTHESIS_USER_TEMPLATE.format(
         total_chunks=total_chunks,
         dataset_summary=dataset_summary,
         chunk_analyses=combined_analyses,
     )
-    print(f"Sending final synthesis across {total_chunks} chunks to Groq ({args.model})...")
-    synth_resp, _ = call_groq_chat(
-        api_key=api_key,
-        model=args.model,
-        system_prompt=ANTI_HALLUCINATION_SYSTEM_PROMPT,
-        user_prompt=synthesis_prompt,
-        temperature=0.0,
-        max_tokens=2000,
-    )
-    final_narrative = (synth_resp["choices"][0]["message"].get("content") or "").strip()
-    synth_usage = synth_resp.get("usage", {})
-    total_prompt_tokens += int(synth_usage.get("prompt_tokens", 0))
-    total_completion_tokens += int(synth_usage.get("completion_tokens", 0))
+    print(f"Sending final synthesis across {total_chunks} chunks...")
+    try:
+        final_narrative, p_tok, o_tok, synth_used = call_llm_with_fallback(
+            provider=args.provider,
+            gemini_key=gemini_key,
+            groq_key=None if (args.provider == "auto" and len(combined_analyses) > 12000) else groq_key,
+            gemini_model=args.gemini_model,
+            groq_model=args.groq_model,
+            system_prompt=ANTI_HALLUCINATION_SYSTEM_PROMPT,
+            user_prompt=synthesis_prompt,
+            max_tokens=8192,
+            groq_max_tokens=2000,
+            pause_seconds=0.0,
+        )
+    except Exception as exc:
+        if args.provider != "auto" or not groq_key:
+            raise
+        print(f"Gemini synthesis failed ({exc}); condensing and falling back to Groq ({args.groq_model})...", file=sys.stderr)
+        condensed_synthesis_prompt = SYNTHESIS_USER_TEMPLATE.format(
+            total_chunks=total_chunks,
+            dataset_summary=dataset_summary,
+            chunk_analyses=maybe_condense_for_groq(chunk_analyses),
+        )
+        final_narrative, p_tok, o_tok, synth_used = call_llm_with_fallback(
+            provider="groq",
+            gemini_key=None,
+            groq_key=groq_key,
+            gemini_model=args.gemini_model,
+            groq_model=args.groq_model,
+            system_prompt=ANTI_HALLUCINATION_SYSTEM_PROMPT,
+            user_prompt=condensed_synthesis_prompt,
+            max_tokens=2000,
+            pause_seconds=0.0,
+        )
+    providers_used.append(synth_used)
+    total_prompt_tokens += p_tok
+    total_output_tokens += o_tok
 
-    verification_notes = verify_citations(final_narrative, outliers)
+    unique_providers = list(dict.fromkeys(providers_used))
+    verification_notes = verify_citations(final_narrative, flagged, outliers)
     report_doc = "\n".join(
         [
-            "# EnergyNarrator — Groq Chunked Outlier Insights Report",
+            "# EnergyNarrator — Chunked Outlier Insights Report",
             "",
-            f"- **Model**: `{args.model}` (temperature=0.0)",
+            f"- **Provider(s) Used**: {', '.join(f'`{p}`' for p in unique_providers)} (temperature=0.0, primary=`gemini:{args.gemini_model}`, fallback=`groq:{args.groq_model}`)",
             f"- **Outlier Source**: `{args.input.name}` via `find_outliers.py` ({len(outliers)} unique outliers in {total_chunks} chunks of up to {args.chunk_size} rows)",
-            f"- **Token Usage**: {total_prompt_tokens} prompt + {total_completion_tokens} completion = {total_prompt_tokens + total_completion_tokens} total tokens",
+            f"- **Token Usage**: {total_prompt_tokens} prompt + {total_output_tokens} output = {total_prompt_tokens + total_output_tokens} total tokens",
             "",
             "---",
             "",
@@ -587,7 +809,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
             *[f"- {note}" for note in verification_notes],
             "",
             "<details>",
-            "<summary>Authoritative Pandas Rule-Based Summary (used to ground Groq)</summary>",
+            "<summary>Authoritative Pandas Rule-Based Summary (used to ground LLM)</summary>",
             "",
             "```text",
             dataset_summary,
@@ -595,7 +817,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
             "</details>",
             "",
             "<details>",
-            f"<summary>Chunk-Level Groq Analyses ({total_chunks} chunks)</summary>",
+            f"<summary>Chunk-Level Analyses ({total_chunks} chunks)</summary>",
             "",
             *chunk_analyses,
             "</details>",
@@ -604,8 +826,8 @@ def run_pipeline(args: argparse.Namespace) -> None:
     )
 
     args.output.write_text(report_doc, encoding="utf-8")
-    print(f"\nSaved Groq insights report to {args.output}")
-    print("\n--- FINAL GROQ INSIGHTS ---\n")
+    print(f"\nSaved insights report to {args.output} (providers: {unique_providers})")
+    print("\n--- FINAL INSIGHTS ---\n")
     print(final_narrative)
     print("\n--- CITATION VERIFICATION ---")
     for note in verification_notes:
@@ -614,16 +836,23 @@ def run_pipeline(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Chunk smart-meter outliers from find_outliers.py and generate grounded insights via Groq."
+        description="Chunk smart-meter outliers from find_outliers.py and generate grounded insights via Gemini (fallback Groq)."
     )
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Path to smart-meter CSV.")
     parser.add_argument("--env-file", type=Path, default=Path(__file__).with_name(".env"), help="Path to .env file.")
     parser.add_argument("--output", type=Path, default=DEFAULT_REPORT, help="Output Markdown report path.")
-    parser.add_argument("--model", type=str, default=DEFAULT_MODEL, help="Groq chat model ID.")
-    parser.add_argument("--chunk-size", type=int, default=110, help="Max outlier rows per Groq chunk.")
-    parser.add_argument("--pause-seconds", type=float, default=1.0, help="Minimum delay between chunk requests.")
-    parser.add_argument("--dry-run", action="store_true", help="Prepare chunks and print prompts without calling Groq.")
-    parser.add_argument("--list-models", action="store_true", help="List available Groq models and exit.")
+    parser.add_argument(
+        "--provider",
+        choices=("auto", "gemini", "groq"),
+        default="auto",
+        help="LLM provider mode: 'auto' uses Gemini primary with Groq fallback.",
+    )
+    parser.add_argument("--gemini-model", type=str, default=DEFAULT_GEMINI_MODEL, help="Primary Gemini model ID.")
+    parser.add_argument("--groq-model", type=str, default=DEFAULT_GROQ_MODEL, help="Fallback Groq model ID.")
+    parser.add_argument("--chunk-size", type=int, default=110, help="Max outlier rows per chunk.")
+    parser.add_argument("--pause-seconds", type=float, default=0.5, help="Minimum delay between requests.")
+    parser.add_argument("--dry-run", action="store_true", help="Prepare chunks and print prompts without calling APIs.")
+    parser.add_argument("--list-models", action="store_true", help="List available Gemini and Groq models and exit.")
     return parser.parse_args()
 
 
