@@ -3,7 +3,9 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QSize, pyqtSignal
 from PyQt6.QtGui import QAction, QKeyEvent, QIcon
 from PyQt6.QtWidgets import (
+    QButtonGroup,
     QDockWidget,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -11,7 +13,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
-    QWidget, QFileDialog,
+    QWidget,
 )
 
 
@@ -85,6 +87,7 @@ class SearchBarContainer(QWidget):
     """Full-width top container holding the dynamic prompt bar and action button."""
 
     submitted = pyqtSignal(str)
+    file_selected = pyqtSignal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -123,12 +126,64 @@ class SearchBarContainer(QWidget):
             self.submitted.emit(text)
 
     def _on_file_sel_clicked(self) -> None:
-        file_path, name = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
-        if not file_path:
-            self.statusBar().showMessage("No file selected", 4000)
-            return
-        self.statusBar().showMessage(f"Selected file: {name}", 4000)
-        self.left_label.setText(f"File selected:\n\n{name}")
+        file_path, _ = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
+        if file_path:
+            self.file_selected.emit(file_path)
+
+
+class HouseholdSwitcher(QWidget):
+    """Segmented switching bar for Global vs individual households (H001, H002, H003)."""
+
+    household_changed = pyqtSignal(str)
+
+    HOUSEHOLDS = [
+        ("GLOBAL", "Global (All)"),
+        ("H001", "Household 1 (H001)"),
+        ("H002", "Household 2 (H002)"),
+        ("H003", "Household 3 (H003)"),
+    ]
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(6)
+
+        scope_label = QLabel("Scope:", self)
+        scope_label.setObjectName("ScopeLabel")
+        layout.addWidget(scope_label)
+
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+
+        for idx, (household_id, label) in enumerate(self.HOUSEHOLDS):
+            btn = QPushButton(label, self)
+            btn.setObjectName("SwitchButton")
+            btn.setCheckable(True)
+            btn.setChecked(idx == 0)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(30)
+            btn.clicked.connect(lambda _checked, hid=household_id: self.household_changed.emit(hid))
+            self._group.addButton(btn)
+            self._buttons[household_id] = btn
+            layout.addWidget(btn)
+
+        layout.addStretch(1)
+
+    def current_household(self) -> str:
+        for hid, btn in self._buttons.items():
+            if btn.isChecked():
+                return hid
+        return "GLOBAL"
+
+    def set_household(self, household_id: str) -> None:
+        btn = self._buttons.get(household_id)
+        if btn and not btn.isChecked():
+            btn.setChecked(True)
+            self.household_changed.emit(household_id)
 
 
 class DockHostWindow(QMainWindow):
@@ -149,6 +204,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Orion Smart Meter")
         self.resize(1200, 760)
 
+        self.active_household = "GLOBAL"
+
         self._setup_ui()
         self._setup_menu()
         self._apply_styles()
@@ -164,7 +221,13 @@ class MainWindow(QMainWindow):
         # Top: Full-width dynamic prompt/search bar
         self.search_bar = SearchBarContainer(self)
         self.search_bar.submitted.connect(self.on_prompt_submitted)
+        self.search_bar.file_selected.connect(self.on_file_selected)
         root_layout.addWidget(self.search_bar)
+
+        # Household switching bar (Global vs H001, H002, H003)
+        self.household_switcher = HouseholdSwitcher(self)
+        self.household_switcher.household_changed.connect(self.on_household_changed)
+        root_layout.addWidget(self.household_switcher)
 
         # Bottom: Dock host with two side-by-side QDockWidgets
         self.dock_host = DockHostWindow(self)
@@ -225,6 +288,36 @@ class MainWindow(QMainWindow):
                 background-color: #1f1f23;
                 border-bottom: 1px solid #2e2e36;
             }
+            HouseholdSwitcher {
+                background-color: #1b1b1f;
+                border-bottom: 1px solid #2e2e36;
+            }
+            QLabel#ScopeLabel {
+                background-color: transparent;
+                color: #a1a1aa;
+                padding: 0 6px 0 2px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QPushButton#SwitchButton {
+                background-color: #27272a;
+                color: #a1a1aa;
+                border: 1px solid #3f3f46;
+                border-radius: 6px;
+                padding: 0 12px;
+                font-weight: 500;
+                font-size: 12px;
+            }
+            QPushButton#SwitchButton:hover {
+                background-color: #323238;
+                color: #e4e4e7;
+            }
+            QPushButton#SwitchButton:checked {
+                background-color: #6366f1;
+                color: #ffffff;
+                border: 1px solid #6366f1;
+                font-weight: 600;
+            }
             DynamicPromptBar {
                 background-color: #27272a;
                 color: #f4f4f5;
@@ -273,6 +366,17 @@ class MainWindow(QMainWindow):
             """
         )
 
+    def on_household_changed(self, household_id: str) -> None:
+        self.active_household = household_id
+        scope_text = "Global (All Households)" if household_id == "GLOBAL" else household_id
+        self.statusBar().showMessage(f"Active scope: {scope_text}", 4000)
+        self.left_label.setText(f"Active Scope: {scope_text}\n\nSubmit a prompt above to analyze.")
+        self.right_label.setText(f"Comparison / Global Surges\n\nSelected: {scope_text}")
+
+    def on_file_selected(self, file_path: str) -> None:
+        self.statusBar().showMessage(f"Selected file: {file_path}", 4000)
+        self.left_label.setText(f"File selected ({self.active_household}):\n\n{file_path}")
+
     def on_prompt_submitted(self, prompt: str) -> None:
-        self.statusBar().showMessage(f"Submitted prompt ({len(prompt)} chars)", 4000)
-        self.left_label.setText(f"Prompt received:\n\n{prompt}")
+        self.statusBar().showMessage(f"[{self.active_household}] Submitted prompt ({len(prompt)} chars)", 4000)
+        self.left_label.setText(f"[{self.active_household}] Prompt received:\n\n{prompt}")
