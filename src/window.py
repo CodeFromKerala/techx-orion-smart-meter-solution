@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -52,6 +53,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "right_ready_text": "Ready. Select a CSV file and click Run.",
         "translating_status": "Translating output to Malayalam...",
         "translated_status": "Translated output to Malayalam.",
+        "show_full_report": "▾ Show Full Report",
+        "hide_full_report": "▴ Hide Full Report",
         "view_menu": "&View",
         "ready": "Ready",
         "active_scope": "Active scope: {scope}",
@@ -80,6 +83,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "right_ready_text": "തയ്യാർ. ഒരു CSV ഫയൽ തിരഞ്ഞെടുത്ത് പ്രവർത്തിപ്പിക്കുക ക്ലിക്ക് ചെയ്യുക.",
         "translating_status": "ഔട്ട്പുട്ട് മലയാളത്തിലേക്ക് വിവർത്തനം ചെയ്യുന്നു...",
         "translated_status": "ഔട്ട്പുട്ട് മലയാളത്തിലേക്ക് വിവർത്തനം ചെയ്തു.",
+        "show_full_report": "▾ പൂർണ്ണ റിപ്പോർട്ട് കാണിക്കുക",
+        "hide_full_report": "▴ പൂർണ്ണ റിപ്പോർട്ട് മറയ്ക്കുക",
         "view_menu": "&കാഴ്ച",
         "ready": "തയ്യാർ",
         "active_scope": "സജീവ പരിധി: {scope}",
@@ -377,8 +382,21 @@ class DockHostWindow(QMainWindow):
         # No central widget so dock widgets fill 100% of the available area
 
 
-def _extract_top_3_insights(report_md: str) -> str:
-    """Extract only the top 3 actionable insights from Section 4 of the report."""
+HOUSEHOLD_ALIASES: dict[str, tuple[str, ...]] = {
+    "H001": ("H001", "Household 1"),
+    "H002": ("H002", "Household 2"),
+    "H003": ("H003", "Household 3"),
+}
+
+
+def _mentions_household(text: str, household_id: str) -> bool:
+    aliases = HOUSEHOLD_ALIASES.get(household_id, (household_id,))
+    lower = text.lower()
+    return any(alias.lower() in lower for alias in aliases)
+
+
+def _extract_top_3_insights(report_md: str, household_id: str = "GLOBAL") -> str:
+    """Extract top 3 actionable insights from Section 4, prioritizing the selected household."""
     if not report_md.strip():
         return ""
 
@@ -397,14 +415,59 @@ def _extract_top_3_insights(report_md: str) -> str:
     if sec5_match:
         section_body = section_body[: sec5_match.start()]
 
-    fourth_item = re.search(r"(?m)^4\.\s+", section_body)
-    if fourth_item:
-        section_body = section_body[: fourth_item.start()]
-
-    top_3 = section_body.strip()
-    if not top_3:
+    items = re.split(r"(?m)(?=^\d+\.\s+)", section_body.strip())
+    items = [item.strip() for item in items if item.strip()]
+    if not items:
         return report_md
-    return f"### Top 3 Actionable Insights\n\n{top_3}"
+
+    if household_id in HOUSEHOLD_ALIASES:
+        matched = [item for item in items if _mentions_household(item, household_id)]
+        others = [item for item in items if item not in matched]
+        selected = (matched + others)[:3]
+        header = f"### Top 3 Actionable Points · {household_id}"
+    else:
+        selected = items[:3]
+        header = "### Top 3 Actionable Points · Global"
+
+    renumbered = [
+        re.sub(r"^\d+\.\s+", f"{idx}. ", item, count=1)
+        for idx, item in enumerate(selected, start=1)
+    ]
+    return f"{header}\n\n" + "\n\n".join(renumbered)
+
+
+def _filter_report_for_household(report_md: str, household_id: str) -> str:
+    """Filter report lines for H001/H002/H003 while keeping headings and global context."""
+    if not report_md.strip() or household_id not in HOUSEHOLD_ALIASES:
+        return report_md
+
+    other_ids = [hid for hid in HOUSEHOLD_ALIASES if hid != household_id]
+    filtered_lines: list[str] = []
+    skip_sub_block = False
+
+    for line in report_md.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or stripped == "---":
+            skip_sub_block = False
+            filtered_lines.append(line)
+            continue
+
+        mentions_target = _mentions_household(line, household_id)
+        mentions_other = any(_mentions_household(line, oid) for oid in other_ids)
+
+        if mentions_other and not mentions_target:
+            if re.match(r"^(?:[-*]|\d+\.)\s+", stripped):
+                skip_sub_block = True
+            continue
+
+        if skip_sub_block and (line.startswith("   ") or line.startswith("\t")):
+            if not mentions_target:
+                continue
+
+        skip_sub_block = False
+        filtered_lines.append(line)
+
+    return "\n".join(filtered_lines)
 
 
 class MainWindow(QMainWindow):
@@ -463,10 +526,44 @@ class MainWindow(QMainWindow):
         self.left_dock.setObjectName("LeftDock")
         self.left_dock.setMinimumWidth(700)
         self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.left_browser = QTextBrowser(self.left_dock)
+
+        self.left_container = QWidget(self.left_dock)
+        left_layout = QVBoxLayout(self.left_container)
+        left_layout.setContentsMargins(14, 14, 14, 14)
+        left_layout.setSpacing(10)
+        left_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.top_points_card = QFrame(self.left_container)
+        self.top_points_card.setObjectName("ActionSquircle")
+        self.top_points_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        card_layout = QVBoxLayout(self.top_points_card)
+        card_layout.setContentsMargins(14, 12, 14, 12)
+        card_layout.setSpacing(6)
+
+        self.top_points_browser = QTextBrowser(self.top_points_card)
+        self.top_points_browser.setObjectName("SquircleBrowser")
+        self.top_points_browser.setOpenExternalLinks(True)
+        self.top_points_browser.document().setDocumentMargin(4)
+        self.top_points_browser.setFixedHeight(220)
+        card_layout.addWidget(self.top_points_browser)
+
+        self.expand_btn = QPushButton(TRANSLATIONS["en"]["show_full_report"], self.left_container)
+        self.expand_btn.setObjectName("ExpandButton")
+        self.expand_btn.setCheckable(True)
+        self.expand_btn.setChecked(False)
+        self.expand_btn.setFixedHeight(34)
+        self.expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.expand_btn.toggled.connect(self._on_expand_toggled)
+
+        self.left_browser = QTextBrowser(self.left_container)
         self.left_browser.setOpenExternalLinks(True)
-        self.left_browser.document().setDocumentMargin(18)
-        self.left_dock.setWidget(self.left_browser)
+        self.left_browser.document().setDocumentMargin(16)
+        self.left_browser.setVisible(False)
+
+        left_layout.addWidget(self.top_points_card)
+        left_layout.addWidget(self.expand_btn)
+        left_layout.addWidget(self.left_browser, stretch=1)
+        self.left_dock.setWidget(self.left_container)
 
         self.right_dock = QDockWidget("Rule-Based Summary & Logs", self.dock_host)
         self.right_dock.setObjectName("RightDock")
@@ -584,6 +681,34 @@ class MainWindow(QMainWindow):
                 padding: 8px 10px;
                 border-bottom: 1px solid #2e2e36;
             }
+            QFrame#ActionSquircle {
+                background-color: #202028;
+                border: 1px solid #3f3f46;
+                border-radius: 18px;
+            }
+            QTextBrowser#SquircleBrowser {
+                background-color: transparent;
+                color: #e4e4e7;
+                border: none;
+            }
+            QPushButton#ExpandButton {
+                background-color: #27272a;
+                color: #c7d2fe;
+                border: 1px solid #3f3f46;
+                border-radius: 10px;
+                padding: 0 14px;
+                font-size: 12.5px;
+                font-weight: 600;
+                text-align: left;
+            }
+            QPushButton#ExpandButton:hover {
+                background-color: #32323c;
+                border: 1px solid #6366f1;
+            }
+            QPushButton#ExpandButton:checked {
+                background-color: #2e2e38;
+                border: 1px solid #6366f1;
+            }
             QTextBrowser {
                 background-color: #18181b;
                 color: #e4e4e7;
@@ -617,16 +742,17 @@ class MainWindow(QMainWindow):
             """
         )
 
-    def _render_markdown(self, md_text: str) -> None:
+    def _render_markdown(self, md_text: str, target: QTextBrowser | None = None, bg: str = "#18181b") -> None:
+        browser = target or self.left_browser
         doc = QTextDocument()
         doc.setMarkdown(md_text)
         html = doc.toHtml()
         style = (
             "<style>"
-            "body { background-color: #18181b; color: #d4d4d8; font-family: 'Segoe UI', sans-serif; font-size: 13.5px; line-height: 155%; }"
+            f"body {{ background-color: {bg}; color: #d4d4d8; font-family: 'Segoe UI', sans-serif; font-size: 13.5px; line-height: 155%; }}"
             "h1 { color: #f4f4f5; font-size: 20px; font-weight: 700; margin-top: 2px; margin-bottom: 12px; }"
             "h2 { color: #a5b4fc; font-size: 16px; font-weight: 600; margin-top: 18px; margin-bottom: 8px; }"
-            "h3 { color: #c4b5fd; font-size: 14px; font-weight: 600; margin-top: 14px; margin-bottom: 6px; }"
+            "h3 { color: #c4b5fd; font-size: 14px; font-weight: 600; margin-top: 4px; margin-bottom: 8px; }"
             "p { margin-top: 4px; margin-bottom: 10px; color: #d4d4d8; }"
             "ul, ol { margin-top: 4px; margin-bottom: 10px; }"
             "li { margin-bottom: 6px; color: #d4d4d8; }"
@@ -638,7 +764,29 @@ class MainWindow(QMainWindow):
             "</style>"
         )
         styled_html = html.replace("</head>", f"{style}</head>", 1) if "</head>" in html else f"{style}{html}"
-        self.left_browser.setHtml(styled_html)
+        browser.setHtml(styled_html)
+
+    def _on_expand_toggled(self, checked: bool) -> None:
+        strings = TRANSLATIONS[self.active_language]
+        self.left_browser.setVisible(checked)
+        self.expand_btn.setText(strings["hide_full_report"] if checked else strings["show_full_report"])
+
+    def _refresh_left_panel(self) -> None:
+        strings = TRANSLATIONS[self.active_language]
+        source_report = (
+            self.last_report_ml
+            if self.active_language == "ml" and self.last_report_ml is not None
+            else self.last_report_en
+        )
+        if not source_report:
+            self._render_markdown(strings["left_welcome_md"], target=self.top_points_browser, bg="#202028")
+            self._render_markdown(strings["left_welcome_md"], target=self.left_browser, bg="#18181b")
+            return
+
+        top3_md = _extract_top_3_insights(source_report, self.active_household)
+        full_md = _filter_report_for_household(source_report, self.active_household)
+        self._render_markdown(top3_md, target=self.top_points_browser, bg="#202028")
+        self._render_markdown(full_md, target=self.left_browser, bg="#18181b")
 
     def on_file_selected(self, file_path: str) -> None:
         self.selected_csv = Path(file_path)
@@ -663,17 +811,20 @@ class MainWindow(QMainWindow):
         self.left_dock.setWindowTitle(strings["left_panel_title"])
         self.right_dock.setWindowTitle(strings["right_panel_title"])
         self.view_menu.setTitle(strings["view_menu"])
+        self.expand_btn.setText(
+            strings["hide_full_report"] if self.expand_btn.isChecked() else strings["show_full_report"]
+        )
         self.on_household_changed(self.active_household)
 
         if lang == "ml":
             if self.last_report_en is None:
-                self._render_markdown(strings["left_welcome_md"])
+                self._refresh_left_panel()
                 if self.right_log.toPlainText().strip().startswith(TRANSLATIONS["en"]["right_ready_text"]):
                     self.right_log.setPlainText(strings["right_ready_text"])
                 return
 
             if self.last_report_ml is not None and self.last_log_ml is not None:
-                self._render_markdown(self.last_report_ml)
+                self._refresh_left_panel()
                 self.right_log.setPlainText(self.last_log_ml)
                 return
 
@@ -695,11 +846,11 @@ class MainWindow(QMainWindow):
             self.translation_worker.start()
         else:
             if self.last_report_en is not None:
-                self._render_markdown(self.last_report_en)
+                self._refresh_left_panel()
                 if self.last_log_en is not None:
                     self.right_log.setPlainText(self.last_log_en)
             else:
-                self._render_markdown(strings["left_welcome_md"])
+                self._refresh_left_panel()
                 if self.right_log.toPlainText().strip().startswith(TRANSLATIONS["ml"]["right_ready_text"]):
                     self.right_log.setPlainText(strings["right_ready_text"])
 
@@ -708,7 +859,7 @@ class MainWindow(QMainWindow):
         self.last_report_ml = ml_report
         self.last_log_ml = ml_log
         if self.active_language == "ml":
-            self._render_markdown(ml_report)
+            self._refresh_left_panel()
             self.right_log.setPlainText(ml_log)
             self.statusBar().showMessage(TRANSLATIONS["ml"]["translated_status"], 4000)
 
@@ -723,6 +874,7 @@ class MainWindow(QMainWindow):
         scope_text = self._scope_display(household_id)
         self.statusBar().showMessage(strings["active_scope"].format(scope=scope_text), 4000)
         self.right_log.appendPlainText(strings["active_scope"].format(scope=scope_text))
+        self._refresh_left_panel()
 
     def on_prompt_submitted(self, prompt: str) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -767,7 +919,7 @@ class MainWindow(QMainWindow):
             self.last_report_ml = None
             self.last_log_en = None
             self.last_log_ml = None
-            self._render_markdown(report_text)
+            self._refresh_left_panel()
         self.statusBar().showMessage("Pipeline complete.", 5000)
         self.right_log.appendPlainText("Pipeline complete.")
 
