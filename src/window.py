@@ -106,6 +106,7 @@ class SearchBarContainer(QWidget):
         self.submit_btn.clicked.connect(self._on_submit_clicked)
 
         layout.addWidget(self.prompt_input, stretch=1)
+        layout.addWidget(self.file_sel_button, alignment=Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.submit_btn, alignment=Qt.AlignmentFlag.AlignTop)
 
     def _on_submit_clicked(self) -> None:
