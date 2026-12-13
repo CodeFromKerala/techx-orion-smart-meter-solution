@@ -1,10 +1,9 @@
-import argparse
-import re
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal
-from PyQt6.QtGui import QAction, QKeyEvent
+from PyQt6.QtCore import Qt, QSize, pyqtSignal
+from PyQt6.QtGui import QAction, QKeyEvent, QIcon
 from PyQt6.QtWidgets import (
+    QButtonGroup,
     QDockWidget,
     QFileDialog,
     QHBoxLayout,
@@ -16,14 +15,59 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-
-from analyze_outliers import (
-    DEFAULT_GEMINI_MODEL,
-    DEFAULT_GROQ_MODEL,
-    DEFAULT_REPORT,
-    run_pipeline,
-)
 from find_outliers import DEFAULT_INPUT
+
+
+TRANSLATIONS: dict[str, dict[str, str]] = {
+    "en": {
+        "window_title": "Orion Smart Meter",
+        "prompt_placeholder": "Enter a prompt or search query... (Enter to submit, Shift+Enter for newline)",
+        "select_file_tooltip": "Select File",
+        "run_btn": "Run",
+        "scope_label": "Scope:",
+        "GLOBAL": "Global (All)",
+        "GLOBAL_FULL": "Global (All Households)",
+        "H001": "Household 1 (H001)",
+        "H002": "Household 2 (H002)",
+        "H003": "Household 3 (H003)",
+        "left_panel_title": "Left Panel",
+        "right_panel_title": "Right Panel",
+        "view_menu": "&View",
+        "ready": "Ready",
+        "active_scope": "Active scope: {scope}",
+        "left_scope_body": "Active Scope: {scope}\n\nSubmit a prompt above to analyze.",
+        "right_scope_body": "Comparison / Global Surges\n\nSelected: {scope}",
+        "file_selected_status": "Selected file: {path}",
+        "file_selected_body": "File selected ({scope}):\n\n{path}",
+        "prompt_submitted_status": "[{scope}] Submitted prompt ({n} chars)",
+        "prompt_received_body": "[{scope}] Prompt received:\n\n{prompt}",
+        "lang_btn": "മലയാളം",
+    },
+    "ml": {
+        "window_title": "ഒറിയോൺ സ്മാർട്ട് മീറ്റർ",
+        "prompt_placeholder": "ഒരു പ്രോംപ്റ്റ് അല്ലെങ്കിൽ തിരയൽ നൽകുക... (സമർപ്പിക്കാൻ Enter, പുതിയ വരിക്ക് Shift+Enter)",
+        "select_file_tooltip": "ഫയൽ തിരഞ്ഞെടുക്കുക",
+        "run_btn": "പ്രവർത്തിപ്പിക്കുക",
+        "scope_label": "പരിധി:",
+        "GLOBAL": "ആഗോളം (എല്ലാം)",
+        "GLOBAL_FULL": "ആഗോളം (എല്ലാ വീടുകളും)",
+        "H001": "വീട് 1 (H001)",
+        "H002": "വീട് 2 (H002)",
+        "H003": "വീട് 3 (H003)",
+        "left_panel_title": "ഇടത് പാനൽ",
+        "right_panel_title": "വലത് പാനൽ",
+        "view_menu": "&കാഴ്ച",
+        "ready": "തയ്യാർ",
+        "active_scope": "സജീവ പരിധി: {scope}",
+        "left_scope_body": "സജീവ പരിധി: {scope}\n\nവിശകലനം ചെയ്യാൻ മുകളിൽ ഒരു പ്രോംപ്റ്റ് നൽകുക.",
+        "right_scope_body": "താരതമ്യം / ആഗോള വർദ്ധനവ്\n\nതിരഞ്ഞെടുത്തത്: {scope}",
+        "file_selected_status": "തിരഞ്ഞെടുത്ത ഫയൽ: {path}",
+        "file_selected_body": "തിരഞ്ഞെടുത്ത ഫയൽ ({scope}):\n\n{path}",
+        "prompt_submitted_status": "[{scope}] പ്രോംപ്റ്റ് സമർപ്പിച്ചു ({n} അക്ഷരങ്ങൾ)",
+        "prompt_received_body": "[{scope}] പ്രോംപ്റ്റ് ലഭിച്ചു:\n\n{prompt}",
+        "lang_btn": "മലയാളം",
+    },
+}
 
 
 class DynamicPromptBar(QPlainTextEdit):
@@ -143,8 +187,14 @@ class SearchBarContainer(QWidget):
         self.prompt_input = DynamicPromptBar(parent=self)
         self.prompt_input.submitted.connect(self.submitted.emit)
 
-        self.file_sel_button = QPushButton("Select File", self)
-        self.file_sel_button.setFixedHeight(36)
+        upload_icon = QIcon(str(Path(__file__).resolve().parent / "assets" / "upload.svg"))
+
+        self.file_sel_button = QPushButton(self)
+        self.file_sel_button.setObjectName("IconButton")
+        self.file_sel_button.setIcon(upload_icon)
+        self.file_sel_button.setIconSize(QSize(18, 18))
+        self.file_sel_button.setFixedSize(36, 36)
+        self.file_sel_button.setToolTip("Select File")
         self.file_sel_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.file_sel_button.clicked.connect(self._on_file_sel_clicked)
 
@@ -154,8 +204,8 @@ class SearchBarContainer(QWidget):
         self.submit_btn.clicked.connect(self._on_submit_clicked)
 
         layout.addWidget(self.prompt_input, stretch=1)
-        layout.addWidget(self.file_sel_button, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.submit_btn, alignment=Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.file_sel_button, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.submit_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
     def _on_submit_clicked(self) -> None:
         text = self.prompt_input.toPlainText().strip()
@@ -165,6 +215,74 @@ class SearchBarContainer(QWidget):
         file_path, _ = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
         if file_path:
             self.file_selected.emit(file_path)
+
+
+class HouseholdSwitcher(QWidget):
+    """Segmented switching bar for Global vs individual households (H001, H002, H003) and language."""
+
+    household_changed = pyqtSignal(str)
+    language_changed = pyqtSignal(str)
+
+    HOUSEHOLD_IDS = ("GLOBAL", "H001", "H002", "H003")
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(6)
+
+        self.scope_label = QLabel(TRANSLATIONS["en"]["scope_label"], self)
+        self.scope_label.setObjectName("ScopeLabel")
+        layout.addWidget(self.scope_label)
+
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+
+        for idx, household_id in enumerate(self.HOUSEHOLD_IDS):
+            btn = QPushButton(TRANSLATIONS["en"][household_id], self)
+            btn.setObjectName("SwitchButton")
+            btn.setCheckable(True)
+            btn.setChecked(idx == 0)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(30)
+            btn.clicked.connect(lambda _checked, hid=household_id: self.household_changed.emit(hid))
+            self._group.addButton(btn)
+            self._buttons[household_id] = btn
+            layout.addWidget(btn)
+
+        layout.addStretch(1)
+
+        self.lang_button = QPushButton(TRANSLATIONS["en"]["lang_btn"], self)
+        self.lang_button.setObjectName("SwitchButton")
+        self.lang_button.setCheckable(True)
+        self.lang_button.setChecked(False)
+        self.lang_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lang_button.setFixedHeight(30)
+        self.lang_button.toggled.connect(
+            lambda checked: self.language_changed.emit("ml" if checked else "en")
+        )
+        layout.addWidget(self.lang_button)
+
+    def apply_language(self, lang: str) -> None:
+        strings = TRANSLATIONS[lang]
+        self.scope_label.setText(strings["scope_label"])
+        for hid, btn in self._buttons.items():
+            btn.setText(strings[hid])
+
+    def current_household(self) -> str:
+        for hid, btn in self._buttons.items():
+            if btn.isChecked():
+                return hid
+        return "GLOBAL"
+
+    def set_household(self, household_id: str) -> None:
+        btn = self._buttons.get(household_id)
+        if btn and not btn.isChecked():
+            btn.setChecked(True)
+            self.household_changed.emit(household_id)
 
 
 class DockHostWindow(QMainWindow):
@@ -215,12 +333,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Orion Smart Meter")
         self.resize(1200, 760)
 
-        self.selected_csv: Path | None = DEFAULT_INPUT if DEFAULT_INPUT.exists() else None
-        self._worker: PipelineWorker | None = None
+        self.active_household = "GLOBAL"
+        self.active_language = "en"
 
         self._setup_ui()
         self._setup_menu()
         self._apply_styles()
+        self.set_language(self.active_language)
 
         if self.selected_csv is not None:
             self.statusBar().showMessage(f"Default CSV: {self.selected_csv.name}")
@@ -238,6 +357,12 @@ class MainWindow(QMainWindow):
         self.search_bar.submitted.connect(self.on_prompt_submitted)
         self.search_bar.file_selected.connect(self.on_file_selected)
         root_layout.addWidget(self.search_bar)
+
+        # Household switching bar (Global vs H001, H002, H003)
+        self.household_switcher = HouseholdSwitcher(self)
+        self.household_switcher.household_changed.connect(self.on_household_changed)
+        self.household_switcher.language_changed.connect(self.set_language)
+        root_layout.addWidget(self.household_switcher)
 
         # Bottom: Dock host with two side-by-side QDockWidgets
         self.dock_host = DockHostWindow(self)
@@ -270,12 +395,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
 
     def _setup_menu(self) -> None:
-        view_menu = self.menuBar().addMenu("&View")
+        self.view_menu = self.menuBar().addMenu("&View")
 
         left_toggle: QAction = self.left_dock.toggleViewAction()
         right_toggle: QAction = self.right_dock.toggleViewAction()
-        view_menu.addAction(left_toggle)
-        view_menu.addAction(right_toggle)
+        self.view_menu.addAction(left_toggle)
+        self.view_menu.addAction(right_toggle)
 
     def _apply_styles(self) -> None:
         self.setStyleSheet(
@@ -300,6 +425,36 @@ class MainWindow(QMainWindow):
                 background-color: #1f1f23;
                 border-bottom: 1px solid #2e2e36;
             }
+            HouseholdSwitcher {
+                background-color: #1b1b1f;
+                border-bottom: 1px solid #2e2e36;
+            }
+            QLabel#ScopeLabel {
+                background-color: transparent;
+                color: #a1a1aa;
+                padding: 0 6px 0 2px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QPushButton#SwitchButton {
+                background-color: #27272a;
+                color: #a1a1aa;
+                border: 1px solid #3f3f46;
+                border-radius: 6px;
+                padding: 0 12px;
+                font-weight: 500;
+                font-size: 12px;
+            }
+            QPushButton#SwitchButton:hover {
+                background-color: #323238;
+                color: #e4e4e7;
+            }
+            QPushButton#SwitchButton:checked {
+                background-color: #6366f1;
+                color: #ffffff;
+                border: 1px solid #6366f1;
+                font-weight: 600;
+            }
             DynamicPromptBar {
                 background-color: #27272a;
                 color: #f4f4f5;
@@ -319,6 +474,9 @@ class MainWindow(QMainWindow):
                 padding: 0 18px;
                 font-weight: 600;
                 font-size: 13px;
+            }
+            QPushButton#IconButton {
+                padding: 0px;
             }
             QPushButton:hover {
                 background-color: #4f46e5;
@@ -352,45 +510,47 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Selected CSV: {self.selected_csv.name}", 5000)
         self.right_log.appendPlainText(f"Selected CSV: {self.selected_csv}")
 
+    def _scope_display(self, household_id: str) -> str:
+        strings = TRANSLATIONS[self.active_language]
+        return strings["GLOBAL_FULL"] if household_id == "GLOBAL" else strings[household_id]
+
+    def set_language(self, lang: str) -> None:
+        if lang not in TRANSLATIONS:
+            return
+        self.active_language = lang
+        strings = TRANSLATIONS[lang]
+
+        self.setWindowTitle(strings["window_title"])
+        self.search_bar.prompt_input.setPlaceholderText(strings["prompt_placeholder"])
+        self.search_bar.file_sel_button.setToolTip(strings["select_file_tooltip"])
+        self.search_bar.submit_btn.setText(strings["run_btn"])
+        self.household_switcher.apply_language(lang)
+        self.left_dock.setWindowTitle(strings["left_panel_title"])
+        self.right_dock.setWindowTitle(strings["right_panel_title"])
+        self.view_menu.setTitle(strings["view_menu"])
+        self.on_household_changed(self.active_household)
+
+    def on_household_changed(self, household_id: str) -> None:
+        self.active_household = household_id
+        strings = TRANSLATIONS[self.active_language]
+        scope_text = self._scope_display(household_id)
+        self.statusBar().showMessage(strings["active_scope"].format(scope=scope_text), 4000)
+        self.left_label.setText(strings["left_scope_body"].format(scope=scope_text))
+        self.right_label.setText(strings["right_scope_body"].format(scope=scope_text))
+
+    def on_file_selected(self, file_path: str) -> None:
+        strings = TRANSLATIONS[self.active_language]
+        self.statusBar().showMessage(strings["file_selected_status"].format(path=file_path), 4000)
+        self.left_label.setText(
+            strings["file_selected_body"].format(scope=self.active_household, path=file_path)
+        )
+
     def on_prompt_submitted(self, prompt: str) -> None:
-        if self.selected_csv is None or not self.selected_csv.exists():
-            self.statusBar().showMessage("Please select a valid CSV file first.", 5000)
-            return
-        if self._worker is not None and self._worker.isRunning():
-            return
-
-        self.search_bar.submit_btn.setEnabled(False)
-        self.search_bar.file_sel_button.setEnabled(False)
-        self.statusBar().showMessage(f"Running EnergyNarrator on {self.selected_csv.name}...")
-        self.left_browser.setMarkdown("*Running outlier detection and LLM narration...*")
-        self.right_log.setPlainText(f"Starting pipeline on {self.selected_csv}...\n")
-
-        self._worker = PipelineWorker(self.selected_csv, custom_prompt=prompt or None, parent=self)
-        self._worker.progress.connect(self._on_pipeline_progress)
-        self._worker.finished.connect(self._on_pipeline_finished)
-        self._worker.error.connect(self._on_pipeline_error)
-        self._worker.start()
-
-    def _on_pipeline_progress(self, message: str) -> None:
-        self.right_log.appendPlainText(message)
-        self.statusBar().showMessage(message, 4000)
-
-    def _on_pipeline_finished(self, result: dict) -> None:
-        self.search_bar.submit_btn.setEnabled(True)
-        self.search_bar.file_sel_button.setEnabled(True)
-
-        report_md = result.get("report_markdown", "")
-        top_3_md = _extract_top_3_insights(report_md)
-        self.left_browser.setMarkdown(top_3_md or "*No actionable insights generated.*")
-
-        summary = result.get("dataset_summary", "")
-        if summary:
-            self.right_log.appendPlainText("\n--- AUTHORITATIVE PANDAS SUMMARY ---\n" + summary)
-        self.statusBar().showMessage("Pipeline completed.", 5000)
-
-    def _on_pipeline_error(self, error_msg: str) -> None:
-        self.search_bar.submit_btn.setEnabled(True)
-        self.search_bar.file_sel_button.setEnabled(True)
-        self.left_browser.setMarkdown(f"### Pipeline Error\n\n```\n{error_msg}\n```")
-        self.right_log.appendPlainText(f"\nERROR: {error_msg}")
-        self.statusBar().showMessage("Pipeline failed.", 5000)
+        strings = TRANSLATIONS[self.active_language]
+        self.statusBar().showMessage(
+            strings["prompt_submitted_status"].format(scope=self.active_household, n=len(prompt)),
+            4000,
+        )
+        self.left_label.setText(
+            strings["prompt_received_body"].format(scope=self.active_household, prompt=prompt)
+        )
