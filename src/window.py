@@ -5,7 +5,7 @@ from pathlib import Path
 
 from googletrans import Translator
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
-from PyQt6.QtGui import QAction, QKeyEvent, QIcon, QTextDocument
+from PyQt6.QtGui import QAction, QIcon, QTextDocument
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QDockWidget,
@@ -38,9 +38,10 @@ from find_outliers import DEFAULT_INPUT
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
         "window_title": "Orion Smart Meter",
-        "prompt_placeholder": "Enter a prompt or search query... (Enter to submit, Shift+Enter for newline)",
         "select_file_tooltip": "Select File",
         "run_btn": "Run",
+        "csv_prefix": "Dataset: {name}",
+        "no_file_selected": "No CSV file selected",
         "scope_label": "Scope:",
         "GLOBAL": "Global (All)",
         "GLOBAL_FULL": "Global (All Households)",
@@ -58,19 +59,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "view_menu": "&View",
         "ready": "Ready",
         "active_scope": "Active scope: {scope}",
-        "left_scope_body": "Active Scope: {scope}\n\nSubmit a prompt above to analyze.",
-        "right_scope_body": "Comparison / Global Surges\n\nSelected: {scope}",
-        "file_selected_status": "Selected file: {path}",
-        "file_selected_body": "File selected ({scope}):\n\n{path}",
-        "prompt_submitted_status": "[{scope}] Submitted prompt ({n} chars)",
-        "prompt_received_body": "[{scope}] Prompt received:\n\n{prompt}",
+        "running_status": "[{scope}] Running analysis on {name}...",
         "lang_btn": "മലയാളം",
     },
     "ml": {
         "window_title": "ഒറിയോൺ സ്മാർട്ട് മീറ്റർ",
-        "prompt_placeholder": "ഒരു പ്രോംപ്റ്റ് അല്ലെങ്കിൽ തിരയൽ നൽകുക... (സമർപ്പിക്കാൻ Enter, പുതിയ വരിക്ക് Shift+Enter)",
         "select_file_tooltip": "ഫയൽ തിരഞ്ഞെടുക്കുക",
         "run_btn": "പ്രവർത്തിപ്പിക്കുക",
+        "csv_prefix": "ഡാറ്റാസെറ്റ്: {name}",
+        "no_file_selected": "CSV ഫയൽ തിരഞ്ഞെടുത്തിട്ടില്ല",
         "scope_label": "പരിധി:",
         "GLOBAL": "ആഗോളം (എല്ലാം)",
         "GLOBAL_FULL": "ആഗോളം (എല്ലാ വീടുകളും)",
@@ -88,81 +85,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "view_menu": "&കാഴ്ച",
         "ready": "തയ്യാർ",
         "active_scope": "സജീവ പരിധി: {scope}",
-        "left_scope_body": "സജീവ പരിധി: {scope}\n\nവിശകലനം ചെയ്യാൻ മുകളിൽ ഒരു പ്രോംപ്റ്റ് നൽകുക.",
-        "right_scope_body": "താരതമ്യം / ആഗോള വർദ്ധനവ്\n\nതിരഞ്ഞെടുത്തത്: {scope}",
-        "file_selected_status": "തിരഞ്ഞെടുത്ത ഫയൽ: {path}",
-        "file_selected_body": "തിരഞ്ഞെടുത്ത ഫയൽ ({scope}):\n\n{path}",
-        "prompt_submitted_status": "[{scope}] പ്രോംപ്റ്റ് സമർപ്പിച്ചു ({n} അക്ഷരങ്ങൾ)",
-        "prompt_received_body": "[{scope}] പ്രോംപ്റ്റ് ലഭിച്ചു:\n\n{prompt}",
+        "running_status": "[{scope}] {name} വിശകലനം ചെയ്യുന്നു...",
         "lang_btn": "മലയാളം",
     },
 }
-
-
-class DynamicPromptBar(QPlainTextEdit):
-    """Multi-line prompt/search input that grows in height with content."""
-
-    submitted = pyqtSignal(str)
-
-    def __init__(
-        self,
-        placeholder: str = "Enter a prompt or search query... (Enter to submit, Shift+Enter for newline)",
-        min_lines: int = 1,
-        max_height: int = 180,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._min_lines = min_lines
-        self._max_height = max_height
-
-        self.setPlaceholderText(placeholder)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-        self.document().documentLayout().documentSizeChanged.connect(self._update_height)
-        self.textChanged.connect(self._update_height)
-        self._update_height()
-
-    def _compute_target_height(self) -> int:
-        doc = self.document()
-        margins = self.contentsMargins()
-        frame = self.frameWidth() * 2
-
-        line_height = self.fontMetrics().lineSpacing()
-        doc_margin = int(doc.documentMargin() * 2)
-        min_height = (line_height * self._min_lines) + doc_margin + margins.top() + margins.bottom() + frame + 6
-
-        # documentLayout().documentSize().height() returns visual wrapped line count for QPlainTextEdit
-        visual_lines = max(1, int(doc.documentLayout().documentSize().height()))
-        content_height = (line_height * visual_lines) + doc_margin + margins.top() + margins.bottom() + frame + 6
-
-        return max(min_height, min(content_height, self._max_height))
-
-    def _update_height(self) -> None:
-        target = self._compute_target_height()
-        if self.height() != target:
-            self.setFixedHeight(target)
-            self.updateGeometry()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._update_height()
-
-    def sizeHint(self) -> QSize:
-        return QSize(super().sizeHint().width(), self._compute_target_height())
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-                super().keyPressEvent(event)
-                return
-            text = self.toPlainText().strip()
-            if text:
-                self.submitted.emit(text)
-            return
-        super().keyPressEvent(event)
 
 
 def _translate_chunked(translator: Translator, text: str, dest: str = "ml", max_chars: int = 3500) -> str:
@@ -257,10 +183,10 @@ class PipelineWorker(QThread):
             self.error.emit(str(exc))
 
 
-class SearchBarContainer(QWidget):
-    """Full-width top container holding the dynamic prompt bar and action button."""
+class TopBarContainer(QWidget):
+    """Full-width top toolbar holding the active dataset label, file picker, and Run button."""
 
-    submitted = pyqtSignal(str)
+    run_requested = pyqtSignal()
     file_selected = pyqtSignal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -271,8 +197,8 @@ class SearchBarContainer(QWidget):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
-        self.prompt_input = DynamicPromptBar(parent=self)
-        self.prompt_input.submitted.connect(self.submitted.emit)
+        self.file_label = QLabel(TRANSLATIONS["en"]["no_file_selected"], self)
+        self.file_label.setObjectName("FileLabel")
 
         upload_icon = QIcon(str(Path(__file__).resolve().parent / "assets" / "upload.svg"))
 
@@ -288,15 +214,20 @@ class SearchBarContainer(QWidget):
         self.submit_btn = QPushButton("Run", self)
         self.submit_btn.setFixedHeight(36)
         self.submit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.submit_btn.clicked.connect(self._on_submit_clicked)
+        self.submit_btn.clicked.connect(self.run_requested.emit)
 
-        layout.addWidget(self.prompt_input, stretch=1)
+        layout.addWidget(self.file_label, stretch=1)
         layout.addWidget(self.file_sel_button, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.submit_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-    def _on_submit_clicked(self) -> None:
-        text = self.prompt_input.toPlainText().strip()
-        self.submitted.emit(text)
+    def update_file_label(self, csv_path: Path | None, lang: str = "en") -> None:
+        strings = TRANSLATIONS[lang]
+        if csv_path is not None:
+            self.file_label.setText(strings["csv_prefix"].format(name=csv_path.name))
+            self.file_label.setToolTip(str(csv_path))
+        else:
+            self.file_label.setText(strings["no_file_selected"])
+            self.file_label.setToolTip("")
 
     def _on_file_sel_clicked(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
@@ -471,7 +402,7 @@ def _filter_report_for_household(report_md: str, household_id: str) -> str:
 
 
 class MainWindow(QMainWindow):
-    """Base PyQt6 application window with full-width top prompt bar and two side-by-side docks."""
+    """Base PyQt6 application window with top action bar and two side-by-side docks."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -506,11 +437,11 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # Top: Full-width dynamic prompt/search bar
-        self.search_bar = SearchBarContainer(self)
-        self.search_bar.submitted.connect(self.on_prompt_submitted)
-        self.search_bar.file_selected.connect(self.on_file_selected)
-        root_layout.addWidget(self.search_bar)
+        # Top: Dataset label, file picker, and Run button
+        self.top_bar = TopBarContainer(self)
+        self.top_bar.run_requested.connect(self.on_run_requested)
+        self.top_bar.file_selected.connect(self.on_file_selected)
+        root_layout.addWidget(self.top_bar)
 
         # Household switching bar (Global vs H001, H002, H003)
         self.household_switcher = HouseholdSwitcher(self)
@@ -612,9 +543,16 @@ class MainWindow(QMainWindow):
                 border-left: 1px solid #6366f1;
                 border-right: 1px solid #6366f1;
             }
-            SearchBarContainer {
+            TopBarContainer {
                 background-color: #1f1f23;
                 border-bottom: 1px solid #2e2e36;
+            }
+            QLabel#FileLabel {
+                background-color: transparent;
+                color: #d4d4d8;
+                font-size: 13px;
+                font-weight: 500;
+                padding: 0 4px;
             }
             HouseholdSwitcher {
                 background-color: #1b1b1f;
@@ -645,17 +583,6 @@ class MainWindow(QMainWindow):
                 color: #ffffff;
                 border: 1px solid #6366f1;
                 font-weight: 600;
-            }
-            DynamicPromptBar {
-                background-color: #27272a;
-                color: #f4f4f5;
-                border: 1px solid #3f3f46;
-                border-radius: 8px;
-                padding: 6px 10px;
-                font-size: 14px;
-            }
-            DynamicPromptBar:focus {
-                border: 1px solid #6366f1;
             }
             QPushButton {
                 background-color: #6366f1;
@@ -798,6 +725,7 @@ class MainWindow(QMainWindow):
 
     def on_file_selected(self, file_path: str) -> None:
         self.selected_csv = Path(file_path)
+        self.top_bar.update_file_label(self.selected_csv, self.active_language)
         self.statusBar().showMessage(f"Selected CSV: {self.selected_csv.name}", 5000)
         self.right_log.appendPlainText(f"Selected CSV: {self.selected_csv}")
 
@@ -812,9 +740,9 @@ class MainWindow(QMainWindow):
         strings = TRANSLATIONS[lang]
 
         self.setWindowTitle(strings["window_title"])
-        self.search_bar.prompt_input.setPlaceholderText(strings["prompt_placeholder"])
-        self.search_bar.file_sel_button.setToolTip(strings["select_file_tooltip"])
-        self.search_bar.submit_btn.setText(strings["run_btn"])
+        self.top_bar.update_file_label(self.selected_csv, lang)
+        self.top_bar.file_sel_button.setToolTip(strings["select_file_tooltip"])
+        self.top_bar.submit_btn.setText(strings["run_btn"])
         self.household_switcher.apply_language(lang)
         self.left_dock.setWindowTitle(strings["left_panel_title"])
         self.right_dock.setWindowTitle(strings["right_panel_title"])
@@ -884,7 +812,7 @@ class MainWindow(QMainWindow):
         self.right_log.appendPlainText(strings["active_scope"].format(scope=scope_text))
         self._refresh_left_panel()
 
-    def on_prompt_submitted(self, prompt: str) -> None:
+    def on_run_requested(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.statusBar().showMessage("Analysis already running...", 3000)
             return
@@ -895,19 +823,20 @@ class MainWindow(QMainWindow):
             return
 
         strings = TRANSLATIONS[self.active_language]
-        scoped_prompt = prompt
-        if self.active_household != "GLOBAL":
-            scope_prefix = f"Focus analysis on household {self.active_household}."
-            scoped_prompt = f"{scope_prefix}\n{prompt}".strip() if prompt else scope_prefix
+        scoped_prompt = (
+            f"Focus analysis on household {self.active_household}."
+            if self.active_household != "GLOBAL"
+            else None
+        )
 
         self.statusBar().showMessage(
-            strings["prompt_submitted_status"].format(scope=self.active_household, n=len(scoped_prompt)),
+            strings["running_status"].format(scope=self.active_household, name=self.selected_csv.name),
             4000,
         )
         self.right_log.appendPlainText(f"[{self.active_household}] Running pipeline on {self.selected_csv.name}...")
-        self.search_bar.submit_btn.setEnabled(False)
+        self.top_bar.submit_btn.setEnabled(False)
 
-        self.worker = PipelineWorker(self.selected_csv, custom_prompt=scoped_prompt or None, parent=self)
+        self.worker = PipelineWorker(self.selected_csv, custom_prompt=scoped_prompt, parent=self)
         self.worker.progress.connect(self._on_pipeline_progress)
         self.worker.finished.connect(self._on_pipeline_finished)
         self.worker.error.connect(self._on_pipeline_error)
@@ -918,7 +847,7 @@ class MainWindow(QMainWindow):
         self.right_log.appendPlainText(message)
 
     def _on_pipeline_finished(self, result: dict) -> None:
-        self.search_bar.submit_btn.setEnabled(True)
+        self.top_bar.submit_btn.setEnabled(True)
         report_text = result.get("report_text") or result.get("report")
         if not report_text and DEFAULT_REPORT.exists():
             report_text = DEFAULT_REPORT.read_text(encoding="utf-8")
@@ -932,6 +861,6 @@ class MainWindow(QMainWindow):
         self.right_log.appendPlainText("Pipeline complete.")
 
     def _on_pipeline_error(self, message: str) -> None:
-        self.search_bar.submit_btn.setEnabled(True)
+        self.top_bar.submit_btn.setEnabled(True)
         self.statusBar().showMessage(f"Pipeline error: {message}", 6000)
         self.right_log.appendPlainText(f"Error: {message}")
