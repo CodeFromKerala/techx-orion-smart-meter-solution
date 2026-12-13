@@ -113,6 +113,14 @@ class SearchBarContainer(QWidget):
         if text:
             self.submitted.emit(text)
 
+    def _on_file_sel_clicked(self) -> None:
+        file_path, name = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
+        if not file_path:
+            self.statusBar().showMessage("No file selected", 4000)
+            return
+        self.statusBar().showMessage(f"Selected file: {name}", 4000)
+        self.left_label.setText(f"File selected:\n\n{name}")
+
 
 class DockHostWindow(QMainWindow):
     """Embedded QMainWindow hosting side-by-side QDockWidgets below the search bar."""
@@ -256,11 +264,3 @@ class MainWindow(QMainWindow):
     def on_prompt_submitted(self, prompt: str) -> None:
         self.statusBar().showMessage(f"Submitted prompt ({len(prompt)} chars)", 4000)
         self.left_label.setText(f"Prompt received:\n\n{prompt}")
-
-    def _on_file_sel_clicked(self) -> None:
-        file_path, name = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
-        if not file_path:
-            self.statusBar().showMessage("No file selected", 4000)
-            return
-        self.statusBar().showMessage(f"Selected file: {name}", 4000)
-        self.left_label.setText(f"File selected:\n\n{name}")
