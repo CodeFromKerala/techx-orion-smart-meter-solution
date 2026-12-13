@@ -186,6 +186,18 @@ class MainWindow(QMainWindow):
                 background-color: #18181b;
                 color: #e4e4e7;
             }
+            QMainWindow::separator {
+                background-color: #2e2e36;
+                width: 4px;
+                height: 4px;
+                border-left: 1px solid #3f3f46;
+                border-right: 1px solid #3f3f46;
+            }
+            QMainWindow::separator:hover {
+                background-color: #6366f1;
+                border-left: 1px solid #6366f1;
+                border-right: 1px solid #6366f1;
+            }
             SearchBarContainer {
                 background-color: #1f1f23;
                 border-bottom: 1px solid #2e2e36;
