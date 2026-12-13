@@ -295,6 +295,36 @@ class DockHostWindow(QMainWindow):
         # No central widget so dock widgets fill 100% of the available area
 
 
+def _extract_top_3_insights(report_md: str) -> str:
+    """Extract only the top 3 actionable insights from Section 4 of the report."""
+    if not report_md.strip():
+        return ""
+
+    sec4_match = re.search(
+        r"(?im)^(?:#{1,6}\s*)?(?:\*\*)?4\.\s*\*?\*?Practical Insights[^\n]*\n",
+        report_md,
+    )
+    if not sec4_match:
+        return report_md
+
+    section_body = report_md[sec4_match.end() :]
+    sec5_match = re.search(
+        r"(?im)^(?:(?:#{1,6}\s*)?(?:\*\*)?5\.\s*\*?\*?Data Limitations|---\s*$)",
+        section_body,
+    )
+    if sec5_match:
+        section_body = section_body[: sec5_match.start()]
+
+    fourth_item = re.search(r"(?m)^4\.\s+", section_body)
+    if fourth_item:
+        section_body = section_body[: fourth_item.start()]
+
+    top_3 = section_body.strip()
+    if not top_3:
+        return report_md
+    return f"### Top 3 Actionable Insights\n\n{top_3}"
+
+
 class MainWindow(QMainWindow):
     """Base PyQt6 application window with full-width top prompt bar and two side-by-side docks."""
 
