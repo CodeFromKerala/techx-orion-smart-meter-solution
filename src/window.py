@@ -1,6 +1,7 @@
+import argparse_addons
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QSize, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
 from PyQt6.QtGui import QAction, QKeyEvent, QIcon
 from PyQt6.QtWidgets import (
     QButtonGroup,
