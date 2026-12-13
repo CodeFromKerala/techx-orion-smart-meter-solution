@@ -7,14 +7,15 @@ from PyQt6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
+from find_outliers import DEFAULT_INPUT
 
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
@@ -135,6 +136,40 @@ class DynamicPromptBar(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+class PipelineWorker(QThread):
+    """Background worker that runs the EnergyNarrator pipeline without freezing the UI."""
+
+    progress = pyqtSignal(str)
+    finished = pyqtSignal(dict)
+    error = pyqtSignal(str)
+
+    def __init__(self, csv_path: Path, custom_prompt: str | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.csv_path = csv_path
+        self.custom_prompt = custom_prompt
+
+    def run(self) -> None:
+        try:
+            root = Path(__file__).resolve().parent.parent
+            args = argparse.Namespace(
+                input=self.csv_path,
+                env_file=root / ".env",
+                output=DEFAULT_REPORT,
+                provider="auto",
+                gemini_model=DEFAULT_GEMINI_MODEL,
+                groq_model=DEFAULT_GROQ_MODEL,
+                chunk_size=110,
+                pause_seconds=0.5,
+                dry_run=False,
+                list_models=False,
+                custom_prompt=self.custom_prompt or None,
+            )
+            result = run_pipeline(args, progress_callback=self.progress.emit)
+            self.finished.emit(result or {})
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class SearchBarContainer(QWidget):
     """Full-width top container holding the dynamic prompt bar and action button."""
 
@@ -174,8 +209,7 @@ class SearchBarContainer(QWidget):
 
     def _on_submit_clicked(self) -> None:
         text = self.prompt_input.toPlainText().strip()
-        if text:
-            self.submitted.emit(text)
+        self.submitted.emit(text)
 
     def _on_file_sel_clicked(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
@@ -277,6 +311,9 @@ class MainWindow(QMainWindow):
         self._apply_styles()
         self.set_language(self.active_language)
 
+        if self.selected_csv is not None:
+            self.statusBar().showMessage(f"Default CSV: {self.selected_csv.name}")
+
     def _setup_ui(self) -> None:
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -301,22 +338,24 @@ class MainWindow(QMainWindow):
         self.dock_host = DockHostWindow(self)
         root_layout.addWidget(self.dock_host, stretch=1)
 
-        self.left_dock = QDockWidget("Left Panel", self.dock_host)
+        self.left_dock = QDockWidget("EnergyNarrator Insights", self.dock_host)
         self.left_dock.setObjectName("LeftDock")
         self.left_dock.setMinimumWidth(700)
         self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.left_label = QLabel("Left DockWidget Content\n\nSubmit a prompt above to test.", self.left_dock)
-        self.left_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.left_label.setWordWrap(True)
-        self.left_dock.setWidget(self.left_label)
+        self.left_browser = QTextBrowser(self.left_dock)
+        self.left_browser.setOpenExternalLinks(True)
+        self.left_browser.setMarkdown(
+            "### EnergyNarrator\n\nSelect a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
+        )
+        self.left_dock.setWidget(self.left_browser)
 
-        self.right_dock = QDockWidget("Right Panel", self.dock_host)
+        self.right_dock = QDockWidget("Rule-Based Summary & Logs", self.dock_host)
         self.right_dock.setObjectName("RightDock")
         self.right_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.right_label = QLabel("Right DockWidget Content", self.right_dock)
-        self.right_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.right_label.setWordWrap(True)
-        self.right_dock.setWidget(self.right_label)
+        self.right_log = QPlainTextEdit(self.right_dock)
+        self.right_log.setReadOnly(True)
+        self.right_log.setPlainText("Ready. Select a CSV file and click Run.")
+        self.right_dock.setWidget(self.right_log)
 
         self.dock_host.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.left_dock)
         self.dock_host.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.right_dock)
@@ -425,14 +464,21 @@ class MainWindow(QMainWindow):
                 padding: 8px 10px;
                 border-bottom: 1px solid #2e2e36;
             }
-            QLabel {
+            QTextBrowser, QPlainTextEdit#RightLog {
                 background-color: #18181b;
-                color: #a1a1aa;
-                padding: 16px;
+                color: #e4e4e7;
+                border: none;
+                padding: 12px;
                 font-size: 13px;
             }
             """
         )
+        self.right_log.setObjectName("RightLog")
+
+    def on_file_selected(self, file_path: str) -> None:
+        self.selected_csv = Path(file_path)
+        self.statusBar().showMessage(f"Selected CSV: {self.selected_csv.name}", 5000)
+        self.right_log.appendPlainText(f"Selected CSV: {self.selected_csv}")
 
     def _scope_display(self, household_id: str) -> str:
         strings = TRANSLATIONS[self.active_language]
