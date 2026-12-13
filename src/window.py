@@ -219,6 +219,7 @@ class MainWindow(QMainWindow):
             QDockWidget {
                 color: #e4e4e7;
                 font-weight: 600;
+                border: 1px solid #3f3f46;
             }
             QDockWidget::title {
                 background-color: #222227;
