@@ -257,7 +257,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Submitted prompt ({len(prompt)} chars)", 4000)
         self.left_label.setText(f"Prompt received:\n\n{prompt}")
 
-    def on_file_button_clicked(self) -> None:
+    def _on_file_sel_clicked(self) -> None:
         file_path, name = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
         if not file_path:
             self.statusBar().showMessage("No file selected", 4000)
