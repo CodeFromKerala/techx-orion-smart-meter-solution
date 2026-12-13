@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -635,13 +635,22 @@ def list_models_cmd(gemini_key: str | None, groq_key: str | None) -> None:
             print(f"  {m.get('id')} | context_window={m.get('context_window')} | active={m.get('active')}")
 
 
-def run_pipeline(args: argparse.Namespace) -> None:
+def run_pipeline(
+    args: argparse.Namespace,
+    progress_callback: Callable[[str], None] | None = None,
+) -> dict[str, Any] | None:
     """Chunk outliers, analyze chunks via Gemini (fallback Groq), synthesize report, and verify citations."""
+    def log(msg: str) -> None:
+        print(msg)
+        if progress_callback is not None:
+            progress_callback(msg)
+
     gemini_key, groq_key = resolve_api_keys(args.env_file)
     if args.list_models:
         list_models_cmd(gemini_key, groq_key)
-        return
+        return None
 
+    log(f"Loading dataset and detecting outliers from {args.input}...")
     flagged, outliers, global_bounds = prepare_outliers(args.input)
     dataset_summary = build_dataset_summary(flagged, outliers, global_bounds)
 
@@ -650,7 +659,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
         for i in range(0, len(outliers), args.chunk_size)
     ]
     total_chunks = len(chunks)
-    print(
+    log(
         f"Prepared {len(outliers)} unique outlier rows from {len(flagged)} readings "
         f"into {total_chunks} chunks (chunk_size={args.chunk_size})."
     )
@@ -751,7 +760,10 @@ def run_pipeline(args: argparse.Namespace) -> None:
         dataset_summary=dataset_summary,
         chunk_analyses=combined_analyses,
     )
-    print(f"Sending final synthesis across {total_chunks} chunks...")
+    custom_prompt = getattr(args, "custom_prompt", None)
+    if custom_prompt:
+        synthesis_prompt += f"\n\nUSER FOCUS / ADDITIONAL QUESTION:\n{custom_prompt}\n"
+    log(f"Sending final synthesis across {total_chunks} chunks...")
     try:
         final_narrative, p_tok, o_tok, synth_used = call_llm_with_fallback(
             provider=args.provider,
@@ -826,12 +838,20 @@ def run_pipeline(args: argparse.Namespace) -> None:
     )
 
     args.output.write_text(report_doc, encoding="utf-8")
-    print(f"\nSaved insights report to {args.output} (providers: {unique_providers})")
+    log(f"Saved insights report to {args.output} (providers: {unique_providers})")
     print("\n--- FINAL INSIGHTS ---\n")
     print(final_narrative)
     print("\n--- CITATION VERIFICATION ---")
     for note in verification_notes:
         print(f"- {note}")
+
+    return {
+        "report_markdown": final_narrative,
+        "dataset_summary": dataset_summary,
+        "verification_notes": verification_notes,
+        "output_path": args.output,
+        "providers_used": unique_providers,
+    }
 
 
 def parse_args() -> argparse.Namespace:

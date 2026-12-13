@@ -1,16 +1,28 @@
-from PyQt6.QtCore import Qt, QSize, pyqtSignal
+import argparse
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QKeyEvent
 from PyQt6.QtWidgets import (
     QDockWidget,
+    QFileDialog,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QTextBrowser,
     QVBoxLayout,
-    QWidget, QFileDialog,
+    QWidget,
 )
+
+from analyze_outliers import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GROQ_MODEL,
+    DEFAULT_REPORT,
+    run_pipeline,
+)
+from find_outliers import DEFAULT_INPUT
 
 
 class DynamicPromptBar(QPlainTextEdit):
@@ -79,10 +91,45 @@ class DynamicPromptBar(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+class PipelineWorker(QThread):
+    """Background worker that runs the EnergyNarrator pipeline without freezing the UI."""
+
+    progress = pyqtSignal(str)
+    finished = pyqtSignal(dict)
+    error = pyqtSignal(str)
+
+    def __init__(self, csv_path: Path, custom_prompt: str | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.csv_path = csv_path
+        self.custom_prompt = custom_prompt
+
+    def run(self) -> None:
+        try:
+            root = Path(__file__).resolve().parent.parent
+            args = argparse.Namespace(
+                input=self.csv_path,
+                env_file=root / ".env",
+                output=DEFAULT_REPORT,
+                provider="auto",
+                gemini_model=DEFAULT_GEMINI_MODEL,
+                groq_model=DEFAULT_GROQ_MODEL,
+                chunk_size=110,
+                pause_seconds=0.5,
+                dry_run=False,
+                list_models=False,
+                custom_prompt=self.custom_prompt or None,
+            )
+            result = run_pipeline(args, progress_callback=self.progress.emit)
+            self.finished.emit(result or {})
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class SearchBarContainer(QWidget):
     """Full-width top container holding the dynamic prompt bar and action button."""
 
     submitted = pyqtSignal(str)
+    file_selected = pyqtSignal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -111,16 +158,12 @@ class SearchBarContainer(QWidget):
 
     def _on_submit_clicked(self) -> None:
         text = self.prompt_input.toPlainText().strip()
-        if text:
-            self.submitted.emit(text)
+        self.submitted.emit(text)
 
     def _on_file_sel_clicked(self) -> None:
-        file_path, name = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
-        if not file_path:
-            self.statusBar().showMessage("No file selected", 4000)
-            return
-        self.statusBar().showMessage(f"Selected file: {name}", 4000)
-        self.left_label.setText(f"File selected:\n\n{name}")
+        file_path, _ = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
+        if file_path:
+            self.file_selected.emit(file_path)
 
 
 class DockHostWindow(QMainWindow):
@@ -141,9 +184,15 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Orion Smart Meter")
         self.resize(1200, 760)
 
+        self.selected_csv: Path | None = DEFAULT_INPUT if DEFAULT_INPUT.exists() else None
+        self._worker: PipelineWorker | None = None
+
         self._setup_ui()
         self._setup_menu()
         self._apply_styles()
+
+        if self.selected_csv is not None:
+            self.statusBar().showMessage(f"Default CSV: {self.selected_csv.name}")
 
     def _setup_ui(self) -> None:
         central = QWidget(self)
@@ -156,28 +205,31 @@ class MainWindow(QMainWindow):
         # Top: Full-width dynamic prompt/search bar
         self.search_bar = SearchBarContainer(self)
         self.search_bar.submitted.connect(self.on_prompt_submitted)
+        self.search_bar.file_selected.connect(self.on_file_selected)
         root_layout.addWidget(self.search_bar)
 
         # Bottom: Dock host with two side-by-side QDockWidgets
         self.dock_host = DockHostWindow(self)
         root_layout.addWidget(self.dock_host, stretch=1)
 
-        self.left_dock = QDockWidget("Left Panel", self.dock_host)
+        self.left_dock = QDockWidget("EnergyNarrator Insights", self.dock_host)
         self.left_dock.setObjectName("LeftDock")
         self.left_dock.setMinimumWidth(700)
         self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.left_label = QLabel("Left DockWidget Content\n\nSubmit a prompt above to test.", self.left_dock)
-        self.left_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.left_label.setWordWrap(True)
-        self.left_dock.setWidget(self.left_label)
+        self.left_browser = QTextBrowser(self.left_dock)
+        self.left_browser.setOpenExternalLinks(True)
+        self.left_browser.setMarkdown(
+            "### EnergyNarrator\n\nSelect a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
+        )
+        self.left_dock.setWidget(self.left_browser)
 
-        self.right_dock = QDockWidget("Right Panel", self.dock_host)
+        self.right_dock = QDockWidget("Rule-Based Summary & Logs", self.dock_host)
         self.right_dock.setObjectName("RightDock")
         self.right_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.right_label = QLabel("Right DockWidget Content", self.right_dock)
-        self.right_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.right_label.setWordWrap(True)
-        self.right_dock.setWidget(self.right_label)
+        self.right_log = QPlainTextEdit(self.right_dock)
+        self.right_log.setReadOnly(True)
+        self.right_log.setPlainText("Ready. Select a CSV file and click Run.")
+        self.right_dock.setWidget(self.right_log)
 
         self.dock_host.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.left_dock)
         self.dock_host.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.right_dock)
@@ -253,15 +305,65 @@ class MainWindow(QMainWindow):
                 padding: 8px 10px;
                 border-bottom: 1px solid #2e2e36;
             }
-            QLabel {
+            QTextBrowser, QPlainTextEdit#RightLog {
                 background-color: #18181b;
-                color: #a1a1aa;
-                padding: 16px;
+                color: #e4e4e7;
+                border: none;
+                padding: 12px;
                 font-size: 13px;
             }
             """
         )
+        self.right_log.setObjectName("RightLog")
+
+    def on_file_selected(self, file_path: str) -> None:
+        self.selected_csv = Path(file_path)
+        self.statusBar().showMessage(f"Selected CSV: {self.selected_csv.name}", 5000)
+        self.right_log.appendPlainText(f"Selected CSV: {self.selected_csv}")
 
     def on_prompt_submitted(self, prompt: str) -> None:
-        self.statusBar().showMessage(f"Submitted prompt ({len(prompt)} chars)", 4000)
-        self.left_label.setText(f"Prompt received:\n\n{prompt}")
+        if self.selected_csv is None or not self.selected_csv.exists():
+            self.statusBar().showMessage("Please select a valid CSV file first.", 5000)
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return
+
+        self.search_bar.submit_btn.setEnabled(False)
+        self.search_bar.file_sel_button.setEnabled(False)
+        self.statusBar().showMessage(f"Running EnergyNarrator on {self.selected_csv.name}...")
+        self.left_browser.setMarkdown("*Running outlier detection and LLM narration...*")
+        self.right_log.setPlainText(f"Starting pipeline on {self.selected_csv}...\n")
+
+        self._worker = PipelineWorker(self.selected_csv, custom_prompt=prompt or None, parent=self)
+        self._worker.progress.connect(self._on_pipeline_progress)
+        self._worker.finished.connect(self._on_pipeline_finished)
+        self._worker.error.connect(self._on_pipeline_error)
+        self._worker.start()
+
+    def _on_pipeline_progress(self, message: str) -> None:
+        self.right_log.appendPlainText(message)
+        self.statusBar().showMessage(message, 4000)
+
+    def _on_pipeline_finished(self, result: dict) -> None:
+        self.search_bar.submit_btn.setEnabled(True)
+        self.search_bar.file_sel_button.setEnabled(True)
+
+        report_md = result.get("report_markdown", "")
+        notes = result.get("verification_notes", [])
+        if notes:
+            report_md += "\n\n---\n\n### Rule-Based Ground-Truth Verification\n" + "\n".join(
+                f"- {n}" for n in notes
+            )
+        self.left_browser.setMarkdown(report_md or "*No report generated.*")
+
+        summary = result.get("dataset_summary", "")
+        if summary:
+            self.right_log.appendPlainText("\n--- AUTHORITATIVE PANDAS SUMMARY ---\n" + summary)
+        self.statusBar().showMessage("Pipeline completed.", 5000)
+
+    def _on_pipeline_error(self, error_msg: str) -> None:
+        self.search_bar.submit_btn.setEnabled(True)
+        self.search_bar.file_sel_button.setEnabled(True)
+        self.left_browser.setMarkdown(f"### Pipeline Error\n\n```\n{error_msg}\n```")
+        self.right_log.appendPlainText(f"\nERROR: {error_msg}")
+        self.statusBar().showMessage("Pipeline failed.", 5000)
