@@ -3,6 +3,7 @@ import re
 import sys
 from pathlib import Path
 
+from googletrans import Translator
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
 from PyQt6.QtGui import QAction, QKeyEvent, QIcon, QTextDocument
 from PyQt6.QtWidgets import (
@@ -47,6 +48,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "H003": "Household 3 (H003)",
         "left_panel_title": "Actionable Insights",
         "right_panel_title": "Source and Citations",
+        "left_welcome_md": "### EnergyNarrator\n\nSelect a smart-meter CSV file and click **Run** to generate grounded energy-saving insights.",
+        "right_ready_text": "Ready. Select a CSV file and click Run.",
+        "translating_status": "Translating output to Malayalam...",
+        "translated_status": "Translated output to Malayalam.",
         "view_menu": "&View",
         "ready": "Ready",
         "active_scope": "Active scope: {scope}",
@@ -69,8 +74,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "H001": "വീട് 1 (H001)",
         "H002": "വീട് 2 (H002)",
         "H003": "വീട് 3 (H003)",
-        "left_panel_title": "ഇടത് പാനൽ",
-        "right_panel_title": "വലത് പാനൽ",
+        "left_panel_title": "പ്രവർത്തനക്ഷമമായ ഉൾക്കാഴ്ചകൾ",
+        "right_panel_title": "ഉറവിടവും ഉദ്ധരണികളും",
+        "left_welcome_md": "### എനർജിനറേറ്റർ\n\nഊർജ്ജ സംരക്ഷണ ഉൾക്കാഴ്ചകൾ ലഭിക്കാൻ ഒരു സ്മാർട്ട്-മീറ്റർ CSV ഫയൽ തിരഞ്ഞെടുത്ത് **പ്രവർത്തിപ്പിക്കുക** ക്ലിക്ക് ചെയ്യുക.",
+        "right_ready_text": "തയ്യാർ. ഒരു CSV ഫയൽ തിരഞ്ഞെടുത്ത് പ്രവർത്തിപ്പിക്കുക ക്ലിക്ക് ചെയ്യുക.",
+        "translating_status": "ഔട്ട്പുട്ട് മലയാളത്തിലേക്ക് വിവർത്തനം ചെയ്യുന്നു...",
+        "translated_status": "ഔട്ട്പുട്ട് മലയാളത്തിലേക്ക് വിവർത്തനം ചെയ്തു.",
         "view_menu": "&കാഴ്ച",
         "ready": "തയ്യാർ",
         "active_scope": "സജീവ പരിധി: {scope}",
@@ -149,6 +158,64 @@ class DynamicPromptBar(QPlainTextEdit):
                 self.submitted.emit(text)
             return
         super().keyPressEvent(event)
+
+
+def _translate_chunked(translator: Translator, text: str, dest: str = "ml", max_chars: int = 3500) -> str:
+    """Translate text in chunks to stay within Google Translate request size limits."""
+    if not text.strip():
+        return text
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for line in text.splitlines():
+        line_len = len(line) + 1
+        if current and current_len + line_len > max_chars:
+            chunks.append("\n".join(current))
+            current = [line]
+            current_len = line_len
+        else:
+            current.append(line)
+            current_len += line_len
+    if current:
+        chunks.append("\n".join(current))
+
+    translated_parts: list[str] = []
+    for chunk in chunks:
+        if not chunk.strip():
+            translated_parts.append(chunk)
+        else:
+            res = translator.translate(chunk, src="en", dest=dest)
+            translated_parts.append(res.text if res and res.text else chunk)
+    return "\n".join(translated_parts)
+
+
+class TranslationWorker(QThread):
+    """Background worker that translates report and log outputs using googletrans."""
+
+    finished = pyqtSignal(str, str)
+    error = pyqtSignal(str)
+
+    def __init__(
+        self,
+        translator: Translator,
+        report_text: str,
+        log_text: str,
+        dest: str = "ml",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._translator = translator
+        self._report_text = report_text
+        self._log_text = log_text
+        self._dest = dest
+
+    def run(self) -> None:
+        try:
+            ml_report = _translate_chunked(self._translator, self._report_text, dest=self._dest)
+            ml_log = _translate_chunked(self._translator, self._log_text, dest=self._dest)
+            self.finished.emit(ml_report, ml_log)
+        except Exception as exc:
+            self.error.emit(str(exc))
 
 
 class PipelineWorker(QThread):
@@ -352,13 +419,17 @@ class MainWindow(QMainWindow):
         self.active_language = "en"
         self.selected_csv: Path | None = DEFAULT_INPUT if DEFAULT_INPUT.exists() else None
         self.worker: PipelineWorker | None = None
+        self.translation_worker: TranslationWorker | None = None
+        self._translator = Translator()
+        self.last_report_en: str | None = None
+        self.last_report_ml: str | None = None
+        self.last_log_en: str | None = None
+        self.last_log_ml: str | None = None
 
         self._setup_ui()
         self._setup_menu()
         self._apply_styles()
-        self._render_markdown(
-            "### EnergyNarrator\n\nSelect a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
-        )
+        self._render_markdown(TRANSLATIONS["en"]["left_welcome_md"])
         self.set_language(self.active_language)
 
         if self.selected_csv is not None:
@@ -594,6 +665,58 @@ class MainWindow(QMainWindow):
         self.view_menu.setTitle(strings["view_menu"])
         self.on_household_changed(self.active_household)
 
+        if lang == "ml":
+            if self.last_report_en is None:
+                self._render_markdown(strings["left_welcome_md"])
+                if self.right_log.toPlainText().strip().startswith(TRANSLATIONS["en"]["right_ready_text"]):
+                    self.right_log.setPlainText(strings["right_ready_text"])
+                return
+
+            if self.last_report_ml is not None and self.last_log_ml is not None:
+                self._render_markdown(self.last_report_ml)
+                self.right_log.setPlainText(self.last_log_ml)
+                return
+
+            if self.translation_worker is not None and self.translation_worker.isRunning():
+                return
+
+            self.last_log_en = self.right_log.toPlainText()
+            self.household_switcher.lang_button.setEnabled(False)
+            self.statusBar().showMessage(strings["translating_status"])
+            self.translation_worker = TranslationWorker(
+                self._translator,
+                self.last_report_en,
+                self.last_log_en,
+                dest="ml",
+                parent=self,
+            )
+            self.translation_worker.finished.connect(self._on_translation_finished)
+            self.translation_worker.error.connect(self._on_translation_error)
+            self.translation_worker.start()
+        else:
+            if self.last_report_en is not None:
+                self._render_markdown(self.last_report_en)
+                if self.last_log_en is not None:
+                    self.right_log.setPlainText(self.last_log_en)
+            else:
+                self._render_markdown(strings["left_welcome_md"])
+                if self.right_log.toPlainText().strip().startswith(TRANSLATIONS["ml"]["right_ready_text"]):
+                    self.right_log.setPlainText(strings["right_ready_text"])
+
+    def _on_translation_finished(self, ml_report: str, ml_log: str) -> None:
+        self.household_switcher.lang_button.setEnabled(True)
+        self.last_report_ml = ml_report
+        self.last_log_ml = ml_log
+        if self.active_language == "ml":
+            self._render_markdown(ml_report)
+            self.right_log.setPlainText(ml_log)
+            self.statusBar().showMessage(TRANSLATIONS["ml"]["translated_status"], 4000)
+
+    def _on_translation_error(self, message: str) -> None:
+        self.household_switcher.lang_button.setEnabled(True)
+        self.statusBar().showMessage(f"Translation error: {message}", 6000)
+        self.right_log.appendPlainText(f"Translation error: {message}")
+
     def on_household_changed(self, household_id: str) -> None:
         self.active_household = household_id
         strings = TRANSLATIONS[self.active_language]
@@ -640,6 +763,10 @@ class MainWindow(QMainWindow):
         if not report_text and DEFAULT_REPORT.exists():
             report_text = DEFAULT_REPORT.read_text(encoding="utf-8")
         if report_text:
+            self.last_report_en = report_text
+            self.last_report_ml = None
+            self.last_log_en = None
+            self.last_log_ml = None
             self._render_markdown(report_text)
         self.statusBar().showMessage("Pipeline complete.", 5000)
         self.right_log.appendPlainText("Pipeline complete.")
