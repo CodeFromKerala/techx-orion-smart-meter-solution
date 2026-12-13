@@ -345,7 +345,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Orion Smart Meter")
+        self.setWindowTitle("EnergyNarrator")
         self.resize(1200, 760)
 
         self.active_household = "GLOBAL"
@@ -392,7 +392,7 @@ class MainWindow(QMainWindow):
         self.left_browser = QTextBrowser(self.left_dock)
         self.left_browser.setOpenExternalLinks(True)
         self.left_browser.setMarkdown(
-            "### EnergyNarrator\n\nSelect a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
+            "### Select a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
         )
         self.left_dock.setWidget(self.left_browser)
 
