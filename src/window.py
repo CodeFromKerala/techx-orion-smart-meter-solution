@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
-from PyQt6.QtGui import QAction, QKeyEvent, QIcon
+from PyQt6.QtGui import QAction, QKeyEvent, QIcon, QTextDocument
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QDockWidget,
@@ -356,6 +356,9 @@ class MainWindow(QMainWindow):
         self._setup_ui()
         self._setup_menu()
         self._apply_styles()
+        self._render_markdown(
+            "### EnergyNarrator\n\nSelect a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
+        )
         self.set_language(self.active_language)
 
         if self.selected_csv is not None:
@@ -391,15 +394,14 @@ class MainWindow(QMainWindow):
         self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.left_browser = QTextBrowser(self.left_dock)
         self.left_browser.setOpenExternalLinks(True)
-        self.left_browser.setMarkdown(
-            "### Select a smart-meter CSV file and click **Run** to generate grounded energy-saving insights."
-        )
+        self.left_browser.document().setDocumentMargin(18)
         self.left_dock.setWidget(self.left_browser)
 
         self.right_dock = QDockWidget("Rule-Based Summary & Logs", self.dock_host)
         self.right_dock.setObjectName("RightDock")
         self.right_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.right_log = QPlainTextEdit(self.right_dock)
+        self.right_log.setObjectName("RightLog")
         self.right_log.setReadOnly(True)
         self.right_log.setPlainText("Ready. Select a CSV file and click Run.")
         self.right_dock.setWidget(self.right_log)
@@ -511,16 +513,61 @@ class MainWindow(QMainWindow):
                 padding: 8px 10px;
                 border-bottom: 1px solid #2e2e36;
             }
-            QTextBrowser, QPlainTextEdit#RightLog {
+            QTextBrowser {
                 background-color: #18181b;
                 color: #e4e4e7;
                 border: none;
-                padding: 12px;
-                font-size: 13px;
+            }
+            QPlainTextEdit#RightLog {
+                background-color: #131317;
+                color: #cbd5e1;
+                border: none;
+                padding: 14px;
+                font-family: "Cascadia Code", "Consolas", monospace;
+                font-size: 12px;
+                selection-background-color: #4f46e5;
+            }
+            QScrollBar:vertical {
+                background-color: #18181b;
+                width: 10px;
+                margin: 0px;
+            }
+            QScrollBar::handle:vertical {
+                background-color: #3f3f46;
+                border-radius: 5px;
+                min-height: 28px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background-color: #52525b;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
             }
             """
         )
-        self.right_log.setObjectName("RightLog")
+
+    def _render_markdown(self, md_text: str) -> None:
+        doc = QTextDocument()
+        doc.setMarkdown(md_text)
+        html = doc.toHtml()
+        style = (
+            "<style>"
+            "body { background-color: #18181b; color: #d4d4d8; font-family: 'Segoe UI', sans-serif; font-size: 13.5px; line-height: 155%; }"
+            "h1 { color: #f4f4f5; font-size: 20px; font-weight: 700; margin-top: 2px; margin-bottom: 12px; }"
+            "h2 { color: #a5b4fc; font-size: 16px; font-weight: 600; margin-top: 18px; margin-bottom: 8px; }"
+            "h3 { color: #c4b5fd; font-size: 14px; font-weight: 600; margin-top: 14px; margin-bottom: 6px; }"
+            "p { margin-top: 4px; margin-bottom: 10px; color: #d4d4d8; }"
+            "ul, ol { margin-top: 4px; margin-bottom: 10px; }"
+            "li { margin-bottom: 6px; color: #d4d4d8; }"
+            "strong, b { color: #f4f4f5; font-weight: 600; }"
+            "code { background-color: #27272a; color: #c7d2fe; font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 12px; }"
+            "pre { background-color: #1f1f25; color: #e4e4e7; padding: 10px; font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 12px; }"
+            "hr { border: none; background-color: #2e2e36; height: 1px; margin: 14px 0; }"
+            "blockquote { color: #a1a1aa; margin-left: 12px; }"
+            "</style>"
+        )
+        styled_html = html.replace("</head>", f"{style}</head>", 1) if "</head>" in html else f"{style}{html}"
+        self.left_browser.setHtml(styled_html)
 
     def on_file_selected(self, file_path: str) -> None:
         self.selected_csv = Path(file_path)
@@ -593,7 +640,7 @@ class MainWindow(QMainWindow):
         if not report_text and DEFAULT_REPORT.exists():
             report_text = DEFAULT_REPORT.read_text(encoding="utf-8")
         if report_text:
-            self.left_browser.setMarkdown(report_text)
+            self._render_markdown(report_text)
         self.statusBar().showMessage("Pipeline complete.", 5000)
         self.right_log.appendPlainText("Pipeline complete.")
 
