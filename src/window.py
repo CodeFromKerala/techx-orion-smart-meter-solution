@@ -1,4 +1,5 @@
-import argparse_addons
+import argparse
+import sys
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
@@ -8,6 +9,7 @@ from PyQt6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
@@ -15,6 +17,17 @@ from PyQt6.QtWidgets import (
     QTextBrowser,
     QVBoxLayout,
     QWidget,
+)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from analyze_outliers import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GROQ_MODEL,
+    DEFAULT_REPORT,
+    run_pipeline,
 )
 from find_outliers import DEFAULT_INPUT
 
@@ -336,6 +349,8 @@ class MainWindow(QMainWindow):
 
         self.active_household = "GLOBAL"
         self.active_language = "en"
+        self.selected_csv: Path | None = DEFAULT_INPUT if DEFAULT_INPUT.exists() else None
+        self.worker: PipelineWorker | None = None
 
         self._setup_ui()
         self._setup_menu()
@@ -536,22 +551,52 @@ class MainWindow(QMainWindow):
         strings = TRANSLATIONS[self.active_language]
         scope_text = self._scope_display(household_id)
         self.statusBar().showMessage(strings["active_scope"].format(scope=scope_text), 4000)
-        self.left_label.setText(strings["left_scope_body"].format(scope=scope_text))
-        self.right_label.setText(strings["right_scope_body"].format(scope=scope_text))
-
-    def on_file_selected(self, file_path: str) -> None:
-        strings = TRANSLATIONS[self.active_language]
-        self.statusBar().showMessage(strings["file_selected_status"].format(path=file_path), 4000)
-        self.left_label.setText(
-            strings["file_selected_body"].format(scope=self.active_household, path=file_path)
-        )
+        self.right_log.appendPlainText(strings["active_scope"].format(scope=scope_text))
 
     def on_prompt_submitted(self, prompt: str) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            self.statusBar().showMessage("Analysis already running...", 3000)
+            return
+
+        if self.selected_csv is None or not self.selected_csv.exists():
+            self.statusBar().showMessage("Please select a valid CSV file first.", 4000)
+            self.right_log.appendPlainText("Error: No valid CSV file selected.")
+            return
+
         strings = TRANSLATIONS[self.active_language]
+        scoped_prompt = prompt
+        if self.active_household != "GLOBAL":
+            scope_prefix = f"Focus analysis on household {self.active_household}."
+            scoped_prompt = f"{scope_prefix}\n{prompt}".strip() if prompt else scope_prefix
+
         self.statusBar().showMessage(
-            strings["prompt_submitted_status"].format(scope=self.active_household, n=len(prompt)),
+            strings["prompt_submitted_status"].format(scope=self.active_household, n=len(scoped_prompt)),
             4000,
         )
-        self.left_label.setText(
-            strings["prompt_received_body"].format(scope=self.active_household, prompt=prompt)
-        )
+        self.right_log.appendPlainText(f"[{self.active_household}] Running pipeline on {self.selected_csv.name}...")
+        self.search_bar.submit_btn.setEnabled(False)
+
+        self.worker = PipelineWorker(self.selected_csv, custom_prompt=scoped_prompt or None, parent=self)
+        self.worker.progress.connect(self._on_pipeline_progress)
+        self.worker.finished.connect(self._on_pipeline_finished)
+        self.worker.error.connect(self._on_pipeline_error)
+        self.worker.start()
+
+    def _on_pipeline_progress(self, message: str) -> None:
+        self.statusBar().showMessage(message, 4000)
+        self.right_log.appendPlainText(message)
+
+    def _on_pipeline_finished(self, result: dict) -> None:
+        self.search_bar.submit_btn.setEnabled(True)
+        report_text = result.get("report_text") or result.get("report")
+        if not report_text and DEFAULT_REPORT.exists():
+            report_text = DEFAULT_REPORT.read_text(encoding="utf-8")
+        if report_text:
+            self.left_browser.setMarkdown(report_text)
+        self.statusBar().showMessage("Pipeline complete.", 5000)
+        self.right_log.appendPlainText("Pipeline complete.")
+
+    def _on_pipeline_error(self, message: str) -> None:
+        self.search_bar.submit_btn.setEnabled(True)
+        self.statusBar().showMessage(f"Pipeline error: {message}", 6000)
+        self.right_log.appendPlainText(f"Error: {message}")
