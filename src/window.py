@@ -1,5 +1,7 @@
+from pathlib import Path
+
 from PyQt6.QtCore import Qt, QSize, pyqtSignal
-from PyQt6.QtGui import QAction, QKeyEvent
+from PyQt6.QtGui import QAction, QKeyEvent, QIcon
 from PyQt6.QtWidgets import (
     QDockWidget,
     QHBoxLayout,
@@ -95,8 +97,14 @@ class SearchBarContainer(QWidget):
         self.prompt_input = DynamicPromptBar(parent=self)
         self.prompt_input.submitted.connect(self.submitted.emit)
 
-        self.file_sel_button = QPushButton("Select File", self)
-        self.file_sel_button.setFixedHeight(36)
+        upload_icon = QIcon(str(Path(__file__).resolve().parent / "assets" / "upload.svg"))
+
+        self.file_sel_button = QPushButton(self)
+        self.file_sel_button.setObjectName("IconButton")
+        self.file_sel_button.setIcon(upload_icon)
+        self.file_sel_button.setIconSize(QSize(18, 18))
+        self.file_sel_button.setFixedSize(36, 36)
+        self.file_sel_button.setToolTip("Select File")
         self.file_sel_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.file_sel_button.clicked.connect(self._on_file_sel_clicked)
 
@@ -236,6 +244,9 @@ class MainWindow(QMainWindow):
                 padding: 0 18px;
                 font-weight: 600;
                 font-size: 13px;
+            }
+            QPushButton#IconButton {
+                padding: 0px;
             }
             QPushButton:hover {
                 background-color: #4f46e5;
