@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
-    QWidget,
+    QWidget, QFileDialog,
 )
 
 
@@ -95,6 +95,11 @@ class SearchBarContainer(QWidget):
         self.prompt_input = DynamicPromptBar(parent=self)
         self.prompt_input.submitted.connect(self.submitted.emit)
 
+        self.file_sel_button = QPushButton("Select File", self)
+        self.file_sel_button.setFixedHeight(36)
+        self.file_sel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.file_sel_button.clicked.connect(self._on_file_sel_clicked)
+
         self.submit_btn = QPushButton("Run", self)
         self.submit_btn.setFixedHeight(36)
         self.submit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -124,7 +129,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PyQt6 Base Template")
+        self.setWindowTitle("Orion Smart Meter")
         self.resize(1200, 760)
 
         self._setup_ui()
@@ -150,6 +155,7 @@ class MainWindow(QMainWindow):
 
         self.left_dock = QDockWidget("Left Panel", self.dock_host)
         self.left_dock.setObjectName("LeftDock")
+        self.left_dock.setMinimumWidth(700)
         self.left_dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.left_label = QLabel("Left DockWidget Content\n\nSubmit a prompt above to test.", self.left_dock)
         self.left_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -250,3 +256,11 @@ class MainWindow(QMainWindow):
     def on_prompt_submitted(self, prompt: str) -> None:
         self.statusBar().showMessage(f"Submitted prompt ({len(prompt)} chars)", 4000)
         self.left_label.setText(f"Prompt received:\n\n{prompt}")
+
+    def on_file_button_clicked(self) -> None:
+        file_path, name = QFileDialog.getOpenFileName(self, "Select File", "", "CSV File (*.csv)")
+        if not file_path:
+            self.statusBar().showMessage("No file selected", 4000)
+            return
+        self.statusBar().showMessage(f"Selected file: {name}", 4000)
+        self.left_label.setText(f"File selected:\n\n{name}")
